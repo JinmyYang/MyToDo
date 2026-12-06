@@ -97,7 +97,8 @@ class HistoryWindow(QWidget):
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().resizeSection(1, 130)
         self.tree.header().resizeSection(2, 70)
-        self.tree.header().resizeSection(3, 130)
+        # 时间列要放得下「2026-12-06 11:52」(实测约 152px),窄了会变成省略号
+        self.tree.header().resizeSection(3, 170)
         self.tree.itemChanged.connect(self._update_actions)
         root.addWidget(self.tree, 1)
 
