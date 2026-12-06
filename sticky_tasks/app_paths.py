@@ -56,6 +56,54 @@ def data_dir() -> Path:
     return target
 
 
-DATA_DIR = data_dir()
+def _writable(target: Path) -> bool:
+    """能不能在这个目录里创建文件:真写一个探针文件,不靠猜权限。"""
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        probe = target / ".write-probe"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _copy_data_files(source: Path, target: Path) -> None:
+    """换目录时把已有数据带过去,免得用户以为任务丢了。"""
+    for name in _DATA_FILES:
+        src, dst = source / name, target / name
+        if dst.exists() or not src.is_file():
+            continue
+        try:
+            shutil.copy2(src, dst)
+        except OSError:
+            pass
+
+
+def resolve_data_dir() -> Path:
+    """选出真正可写的数据目录。
+
+    %APPDATA% 在某些受限环境(受限令牌、安全软件、只读配置目录)里
+    写不进去;那时退回程序目录旁的 data/,并复制过去已有数据。
+    也可用 MYTODO_DATA_DIR 显式指定。
+    """
+    override = os.environ.get("MYTODO_DATA_DIR")
+    if override:
+        target = Path(override)
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    primary = data_dir()
+    if _writable(primary):
+        return primary
+    fallback = software_dir() / "data"
+    try:
+        fallback.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return primary  # 连程序目录也写不了,只能硬着头皮用原位
+    _copy_data_files(primary, fallback)
+    return fallback
+
+
+DATA_DIR = resolve_data_dir()
 TASKS_FILE = DATA_DIR / "tasks.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
