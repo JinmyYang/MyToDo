@@ -49,7 +49,7 @@
   .feature span { color: var(--muted); font-size: 14px; }
 
   /* ---- 截图(两列小图) ---- */
-  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; align-items: start; }
   figure { background: var(--panel); border-radius: 14px; padding: 14px; margin: 0; }
   figure img { width: 100%; border-radius: 8px; display: block; }
   figcaption { color: var(--muted); font-size: 13px; text-align: center; margin-top: 10px; }
@@ -76,7 +76,7 @@
     <h1>MyToDo</h1>
     <p class="tagline">半透明无边框的桌面任务便签，让待办事项安静地留在桌面上。</p>
     <div class="actions">
-      <a class="btn btn-primary" id="downloadBtn" href="https://github.com/JinmyYang/MyToDo/releases/latest">下载 Windows 版</a>
+      <a class="btn btn-primary" id="downloadBtn" href="https://github.com/JinmyYang/MyToDo/releases/download/v1.2.1/MyToDo-Setup-v1.2.1.exe">下载 Windows 版</a>
       <a class="btn btn-ghost" href="https://github.com/JinmyYang/MyToDo">GitHub 仓库</a>
     </div>
     <p class="version">Windows 10 / 11 · 一键安装 · 无需注册登录 · 完全本地运行</p>
@@ -86,28 +86,36 @@
     <h2>界面预览</h2>
     <div class="shots">
       <figure>
-        <img src="img/low-opacity.png" alt="低透明度外观">
+        <img src="img/main.png" alt="主界面" loading="lazy">
+        <figcaption>两层子任务：父项加粗可折叠，点圆点整组完成</figcaption>
+      </figure>
+      <figure>
+        <img src="img/low-opacity.png" alt="低透明度外观" loading="lazy">
         <figcaption>低透明度下能看到壁纸，任务与桌面融为一体</figcaption>
       </figure>
       <figure>
-        <img src="img/completed-panel.png" alt="已完成栏">
-        <figcaption>已完成栏可展开，随时恢复任务</figcaption>
+        <img src="img/completed-panel.png" alt="已完成栏" loading="lazy">
+        <figcaption>已完成栏可展开，子项标出所属分组，随时恢复</figcaption>
       </figure>
       <figure>
-        <img src="img/drag-sort.png" alt="拖拽排序">
-        <figcaption>长按任务可拖动调整顺序</figcaption>
-      </figure>
-      <figure>
-        <img src="img/locked.png" alt="锁定模式">
-        <figcaption>锁定后界面很简约，移入鼠标点右上角锁头解锁</figcaption>
-      </figure>
-      <figure>
-        <img src="img/settings.png" alt="设置界面">
+        <img src="img/settings.png" alt="设置界面" loading="lazy">
         <figcaption>设置界面，可自定义背景色、透明度、字体等外观</figcaption>
       </figure>
       <figure>
-        <img src="img/quit.png" alt="退出">
-        <figcaption>右键顶部栏可退出程序</figcaption>
+        <img src="img/drag-sort.png" alt="拖拽排序" loading="lazy">
+        <figcaption>长按任务可拖动调整顺序、换分组</figcaption>
+      </figure>
+      <figure>
+        <img src="img/locked.png" alt="锁定模式" loading="lazy">
+        <figcaption>锁定后界面很简约，移入鼠标点右上角锁头解锁</figcaption>
+      </figure>
+      <figure>
+        <img src="img/privacy.png" alt="隐私模式" loading="lazy">
+        <figcaption>隐私模式：一键把任务文字换成圆点</figcaption>
+      </figure>
+      <figure>
+        <img src="img/history.png" alt="历史任务" loading="lazy">
+        <figcaption>历史任务：按时间平铺，可批量恢复或彻底删除</figcaption>
       </figure>
     </div>
   </section>
@@ -127,12 +135,16 @@
     <h2>功能亮点</h2>
     <div class="features">
       <div class="feature"><b>🪟 半透明悬浮桌面</b><span>无边框窗口透出壁纸，任务与桌面融为一体，透明度可自由调节。</span></div>
-      <div class="feature"><b>📦 一键安装</b><span>标准安装向导，无需 Python 环境；数据与程序分离，更新、重装不丢数据。</span></div>
-      <div class="feature"><b>🎨 主题预设</b><span>深空、暖夜、森林、海洋、薰衣草、素白六套预设，也可自定义颜色、字体与透明度。</span></div>
-      <div class="feature"><b>🔒 锁定模式</b><span>一键锁定窗口，防止误拖拽误编辑；Ctrl+L 快速切换。</span></div>
+      <div class="feature"><b>🌳 两层子任务</b><span>鼠标停在任务上，行尾加号一键新建子项；父项可折叠，点父项圆点整组完成。</span></div>
+      <div class="feature"><b>🔀 长按拖拽</b><span>长按任务进入拖拽，拖到别的位置即调整顺序或换分组。</span></div>
+      <div class="feature"><b>📌 图钉置顶</b><span>需要一直看得见时钉在最上层，状态跨重启保持。</span></div>
+      <div class="feature"><b>👁️ 隐私模式</b><span>点眼睛把任务文字换成圆点，录屏、共享屏幕时不泄露内容。</span></div>
+      <div class="feature"><b>🔒 锁定窗口</b><span>锁上后隐藏圆点、加号和底部栏，防止误编辑、误缩放；Ctrl+L 切换。</span></div>
       <div class="feature"><b>🕘 历史任务</b><span>完成与删除的任务进入历史记录，可随时恢复或彻底清除。</span></div>
+      <div class="feature"><b>🎨 主题预设</b><span>深空、暖夜、森林、海洋、薰衣草、素白六套预设，也可自定义颜色、字体与透明度。</span></div>
       <div class="feature"><b>🌏 中英双语</b><span>设置中一键切换中文 / English，重启即生效。</span></div>
       <div class="feature"><b>🔄 一键更新</b><span>设置内检查新版本，发现新版自动下载安装，对接 GitHub Releases。</span></div>
+      <div class="feature"><b>📦 一键安装</b><span>标准安装向导，无需 Python 环境；数据与程序分离，更新、重装不丢数据。</span></div>
       <div class="feature"><b>🛡️ 隐私优先</b><span>无账号、无云端、无遥测，所有数据只保存在你自己的电脑上。</span></div>
     </div>
   </section>
@@ -144,17 +156,19 @@
 </div>
 
 <script>
-  // 下载按钮自动指向最新 Release 的安装包附件。
-  // 只能走 api.github.com:它允许跨域(返回 CORS 头),而 github.com 网页
-  // 会被浏览器 CORS 拦截无法读取重定向终点。限流风险可控:应用内检查
-  // 更新已改走网页重定向不耗配额,此处仅网页访客每次消耗 1 次。
+  // 按钮默认就是当前版本安装包的直链,点一下直接下载,不依赖任何接口。
+  // 接口可用时再升级成「最新版本」的附件;被限流(403)或断网就保持默认直链,
+  // 不会像以前那样退回发布页。发新版时记得改上面 href 里的版本号。
   fetch("https://api.github.com/repos/JinmyYang/MyToDo/releases/latest")
-    .then(function (r) { return r.json(); })
+    .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (data) {
-      var asset = (data.assets || []).find(function (a) { return a.name.indexOf("-Setup-") !== -1 && a.name.endsWith(".exe"); });
+      if (!data || !data.assets) return;
+      var asset = data.assets.find(function (a) {
+        return a.name.indexOf("-Setup-") !== -1 && a.name.endsWith(".exe");
+      });
       if (asset) document.getElementById("downloadBtn").href = asset.browser_download_url;
     })
-    .catch(function () { /* API 不通或限流时保留发布页链接 */ });
+    .catch(function () { /* 接口不通时保持默认直链 */ });
 </script>
 </body>
 </html>

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt, QEvent, QPointF, QPoint
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QMouseEvent, QFont, QEnterEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
@@ -1180,3 +1180,730 @@ def test_instance_channel_wakes_existing_instance(app, tmp_path):
     for _ in range(50):
         app.processEvents()
     assert hits == [1]
+
+# ---- 两层树:子项 / 折叠 / 级联完成 / 拖拽换组 ----
+
+def _tree_window(root):
+    store = TaskStore(root / "tasks.json")
+    parent = store.add("本周")
+    child = store.add("写周报", parent_id=parent.id)
+    other = store.add("别的")
+    w = MainWindow(store, settings_path=root / "settings.json")
+    w.show()
+    QApplication.processEvents()
+    return store, w, parent, child, other
+
+
+def test_child_row_is_indented_and_parent_gets_chevron(app):
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+
+        item = w._active_items[child.id]
+        assert item.level == 1
+        assert item._layout.contentsMargins().left() > w._active_items[parent.id]._layout.contentsMargins().left()
+        # 父项出现折叠箭头且加粗
+        assert w._active_items[parent.id].chev.isVisible()
+        assert not item.chev.isVisible()
+        assert w._active_items[parent.id].label.font().weight() == QFont.DemiBold
+        # 行顺序:父项紧跟子项
+        assert [row.task.id for row in w._ordered_task_items()] == [
+            parent.id, child.id, other.id,
+        ]
+
+
+def test_plus_button_adds_child_and_starts_edit(app):
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+
+        plus = w._active_items[other.id].plus
+        assert plus.isVisible()
+        QTest.mouseClick(plus, Qt.LeftButton)
+        app.processEvents()
+
+        added = store.active_children(other.id)
+        assert len(added) == 1
+        item = w._active_items[added[0].id]
+        assert item.level == 1
+        assert item.stack.currentIndex() == item._EDIT_PAGE   # 直接进入编辑
+        assert [row.task.id for row in w._ordered_task_items()] == [
+            parent.id, child.id, other.id, added[0].id,
+        ]
+
+
+def test_plus_button_expands_collapsed_parent(app):
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+        w.on_toggle_collapse(parent.id)
+        app.processEvents()
+        assert store.get(parent.id).collapsed is True
+
+        QTest.mouseClick(w._active_items[parent.id].plus, Qt.LeftButton)
+        app.processEvents()
+
+        assert store.get(parent.id).collapsed is False
+        added = [t for t in store.active_children(parent.id) if t.id != child.id]
+        assert len(added) == 1
+        assert w._active_items[added[0].id].isVisible() is True
+
+
+def test_plus_button_hidden_for_children_and_when_locked(app):
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+
+        # 子项不能再往下建一层
+        assert w._active_items[child.id].plus.isVisible() is False
+        assert w._active_items[other.id].plus.isVisible() is True
+
+        w.set_locked(True)
+        app.processEvents()
+        assert w._active_items[other.id].plus.isVisible() is False
+        assert w._active_items[parent.id].chev.isVisible() is False
+        w.set_locked(False)
+        app.processEvents()
+        assert w._active_items[other.id].plus.isVisible() is True
+        assert w._active_items[parent.id].chev.isVisible() is True
+
+
+def test_collapse_hides_child_rows_and_persists(app):
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store, w, parent, child, other = _tree_window(root)
+
+        w.on_toggle_collapse(parent.id)
+        app.processEvents()
+
+        assert store.get(parent.id).collapsed is True
+        assert w._active_items[child.id].isVisible() is False
+        assert w._active_items[parent.id].isVisible() is True
+        assert w._active_items[parent.id].chev.isVisible()
+
+        # 重新打开窗口仍保持折叠
+        w.close()
+        w2 = MainWindow(TaskStore(root / "tasks.json"), settings_path=root / "settings.json")
+        w2.show()
+        app.processEvents()
+        assert w2._active_items[child.id].isVisible() is False
+
+        w2.on_toggle_collapse(parent.id)
+        app.processEvents()
+        assert w2._active_items[child.id].isVisible() is True
+
+
+def test_completing_parent_cascades_to_children(app):
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+
+        w.on_complete(parent.id)
+        app.processEvents()
+
+        assert [t.id for t in store.active_tasks()] == [other.id]
+        assert {t.id for t in store.completed_tasks()} == {parent.id, child.id}
+        assert set(w._active_items) == {other.id}
+
+        # 恢复父项时子项一起回来
+        w.on_restore(parent.id)
+        app.processEvents()
+        assert [row.task.id for row in w._ordered_task_items()] == [
+            other.id, parent.id, child.id,
+        ]
+
+
+def test_tab_keeps_inserting_text_while_editing(app):
+    """Tab 不再兼职调层级,编辑框里保持 Qt 默认行为。"""
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+        item = w._active_items[other.id]
+        item.start_edit()
+        app.processEvents()
+
+        QTest.keyClick(item.edit, Qt.Key_Backtab)
+        app.processEvents()
+        assert store.get(other.id).parent_id is None
+        assert item.level == 0
+
+
+def test_drag_into_group_changes_parent(app):
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+
+        dragged = w._active_items[other.id]
+        target = w._active_items[child.id]
+        press_global = dragged.label.mapToGlobal(dragged.label.rect().center())
+        press = QMouseEvent(
+            QEvent.MouseButtonPress,
+            QPointF(dragged.label.rect().center()),
+            QPointF(press_global),
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        assert dragged.eventFilter(dragged.label, press) is True
+        QTest.qWait(dragged.LONG_PRESS_MS + 30)
+        assert dragged._dragging is True
+
+        # 拖到子项行的上半部分 → 成为同一组的子项
+        drop_global = target.mapToGlobal(QPoint(target.width() // 2, target.height() // 4))
+        move = QMouseEvent(
+            QEvent.MouseMove,
+            QPointF(dragged.label.mapFromGlobal(drop_global)),
+            QPointF(drop_global),
+            Qt.NoButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        assert dragged.eventFilter(dragged.label, move) is True
+        app.processEvents()
+        assert dragged.level == 1
+
+        release = QMouseEvent(
+            QEvent.MouseButtonRelease,
+            QPointF(dragged.label.mapFromGlobal(drop_global)),
+            QPointF(drop_global),
+            Qt.LeftButton,
+            Qt.NoButton,
+            Qt.NoModifier,
+        )
+        assert dragged.eventFilter(dragged.label, release) is True
+        app.processEvents()
+
+        assert store.get(other.id).parent_id == parent.id
+        assert [t.id for t in store.ordered_active()] == [parent.id, other.id, child.id]
+
+
+def test_empty_parent_is_completed_instead_of_deleted(app):
+    """名字被清空的分组点完成时,不能把子项一起永久删掉。"""
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        parent = store.add("分组")
+        child = store.add("子任务", parent_id=parent.id)
+        w = MainWindow(store, settings_path=Path(d) / "settings.json")
+        w.show()
+        app.processEvents()
+        store.update_text(parent.id, "")   # 用户把分组名字清空了
+
+        w.on_complete(parent.id)
+        app.processEvents()
+
+        assert store.get(parent.id) is not None
+        assert store.get(child.id) is not None
+        assert store.get(child.id).completed is True
+        assert w._active_items == {}
+
+
+def _enter_event(widget):
+    """构造一个合法的 QEnterEvent:enterEvent 只认这个类型。"""
+    pos = QPointF(widget.rect().center())
+    return QEnterEvent(pos, pos, QPointF(widget.mapToGlobal(widget.rect().center())))
+
+
+def test_chevron_sits_right_of_plus_and_plus_uses_icon_color(app):
+    """父项右侧的顺序是「加号、箭头」,加号用主题图标色而不是强调蓝。"""
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+        item = w._active_items[parent.id]
+        lay = item._layout
+
+        assert lay.indexOf(item.plus) < lay.indexOf(item.chev)
+        assert item.chev.isVisible() is True
+        assert item.plus._color == w.theme.icon_color
+        assert item.plus._color != w.theme.accent_color
+
+
+def test_leaving_row_clears_hover_so_rows_do_not_stay_lit(app):
+    """鼠标划过之后只能剩一行高亮:Leave 必须无条件清掉悬停态。"""
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+        first = w._active_items[parent.id]
+        second = w._active_items[other.id]
+
+        first.enterEvent(_enter_event(first))
+        assert first._hovered is True
+        assert first.plus._active is True
+
+        # 从下往上划过:下一行 Enter,旧一行 Leave
+        second.enterEvent(_enter_event(second))
+        first.leaveEvent(QEvent(QEvent.Leave))
+        app.processEvents()
+
+        assert first._hovered is False
+        assert first.plus._active is False
+        assert second._hovered is True
+        assert [k for k, v in w._active_items.items() if v._hovered] == [other.id]
+
+
+def test_history_window_shows_parent_task_name(app):
+    """历史列表按时间排,父子不折叠,所以要能看出子项属于哪条任务。"""
+    from sticky_tasks.task_item import TEXT_MASK
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        parent = store.add("本周")
+        child = store.add("写周报", parent_id=parent.id)
+        alone = store.add("独立任务")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.on_complete(parent.id)      # 父项完成会连带子项
+        app.processEvents()
+
+        w.open_history()
+        history = w._history_win
+        rows = {
+            history.tree.topLevelItem(i).data(0, Qt.UserRole): history.tree.topLevelItem(i)
+            for i in range(history.tree.topLevelItemCount())
+        }
+        assert rows[parent.id].text(1) == "—"
+        assert rows[child.id].text(1) == "本周"
+        assert rows[child.id].text(0) == "写周报"
+        assert alone.id not in rows
+
+        # 隐私模式下上级名称同样要打码
+        history.set_text_hidden(True)
+        rows = {
+            history.tree.topLevelItem(i).data(0, Qt.UserRole): history.tree.topLevelItem(i)
+            for i in range(history.tree.topLevelItemCount())
+        }
+        assert rows[child.id].text(0) == TEXT_MASK
+        assert rows[child.id].text(1) == TEXT_MASK
+        assert rows[parent.id].text(1) == "—"
+
+
+def test_completed_panel_lists_each_task_and_marks_parent(app):
+    """已完成面板逐条列出;子项标出上级,恢复子项时父项一起回来。"""
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+        w.on_complete(parent.id)
+        app.processEvents()
+        w.toggle_completed()
+        app.processEvents()
+
+        # 父项和子项各占一行,子项标出它属于哪一组
+        assert set(w.completed_panel._row_for) == {parent.id, child.id}
+        parent_row = w.completed_panel._row_for[parent.id]
+        child_row = w.completed_panel._row_for[child.id]
+        assert parent_row.hint is None
+        assert child_row.hint.text() == "↳ 本周"
+        assert child_row.with_parent is True
+
+        # 点子项恢复:父项作为容器一起回来,而不是把子项提升成顶层
+        w.on_restore(child.id)
+        app.processEvents()
+
+        assert store.get(child.id).parent_id == parent.id
+        assert [t.id for t in store.ordered_active()] == [other.id, parent.id, child.id]
+        assert w.completed_panel._row_for == {}
+        assert [r.task.id for r in w._ordered_task_items()] == [
+            other.id, parent.id, child.id,
+        ]
+
+
+def test_completed_panel_restores_parent_group_from_parent_row(app):
+    """点父项那一行恢复的是整组。"""
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+        w.on_complete(parent.id)
+        app.processEvents()
+
+        w.on_restore(parent.id)
+        app.processEvents()
+
+        assert [t.id for t in store.ordered_active()] == [other.id, parent.id, child.id]
+        assert w.completed_panel._row_for == {}
+
+
+def test_completed_panel_marks_child_completed_alone(app):
+    """单独完成的子项自己占一行,标出上级;恢复后回到原分组。"""
+    from sticky_tasks.task_item import TEXT_MASK
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        parent = store.add("本周")
+        child = store.add("写周报", parent_id=parent.id)
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        w.on_complete(child.id)          # 只完成子项,父项还在列表里
+        app.processEvents()
+        w.toggle_completed()
+        app.processEvents()
+
+        row = w.completed_panel._row_for[child.id]
+        assert row.hint.text() == "↳ 本周"
+        assert row.with_parent is False   # 上级还在列表里,无需连带恢复
+
+        # 隐私模式:上级名称(含 tooltip)也要打码
+        assert row.hint.toolTip() == "本周"
+        w.set_text_hidden(True)
+        assert row.hint.text() == f"↳ {TEXT_MASK}"
+        assert row.hint.toolTip() == TEXT_MASK
+        w.set_text_hidden(False)
+        assert row.hint.text() == "↳ 本周"
+        assert row.hint.toolTip() == "本周"
+
+        w.on_restore(child.id)
+        app.processEvents()
+        assert [t.id for t in store.ordered_active()] == [parent.id, child.id]
+        assert store.get(child.id).parent_id == parent.id
+
+
+def test_drag_persists_when_last_moves_do_not_change_order(app):
+    """真实拖动是一小步一小步走的:最后几步往往不再改变顺序,松手仍要落盘。
+
+    曾经的 bug:每次移动都覆盖"顺序变过"标志,最后一步若是空操作就被置回 False,
+    松手时整次拖动作废、行又弹回原位。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        row_a = store.add("A")
+        row_b = store.add("B")
+        row_c = store.add("C")
+        row_d = store.add("D")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+
+        dragged = w._active_items[row_c.id]
+        target = w._active_items[row_b.id]
+        press_global = dragged.label.mapToGlobal(dragged.label.rect().center())
+        press = QMouseEvent(
+            QEvent.MouseButtonPress,
+            QPointF(dragged.label.rect().center()),
+            QPointF(press_global),
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        assert dragged.eventFilter(dragged.label, press) is True
+        QTest.qWait(dragged.LONG_PRESS_MS + 30)
+        assert dragged._dragging is True
+
+        drop_global = target.mapToGlobal(QPoint(target.width() // 2, target.height() // 4))
+        steps = 6
+        for index in range(1, steps + 1):
+            pos = QPoint(
+                press_global.x() + (drop_global.x() - press_global.x()) * index // steps,
+                press_global.y() + (drop_global.y() - press_global.y()) * index // steps,
+            )
+            move = QMouseEvent(
+                QEvent.MouseMove,
+                QPointF(dragged.label.mapFromGlobal(pos)),
+                QPointF(pos),
+                Qt.NoButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+            assert dragged.eventFilter(dragged.label, move) is True
+            app.processEvents()
+
+        # 到了目标位置后再晃两下(顺序不再变化),模拟松手前的停顿
+        for _ in range(2):
+            move = QMouseEvent(
+                QEvent.MouseMove,
+                QPointF(dragged.label.mapFromGlobal(drop_global)),
+                QPointF(drop_global),
+                Qt.NoButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+            dragged.eventFilter(dragged.label, move)
+            app.processEvents()
+
+        release = QMouseEvent(
+            QEvent.MouseButtonRelease,
+            QPointF(dragged.label.mapFromGlobal(drop_global)),
+            QPointF(drop_global),
+            Qt.LeftButton,
+            Qt.NoButton,
+            Qt.NoModifier,
+        )
+        assert dragged.eventFilter(dragged.label, release) is True
+        app.processEvents()
+
+        assert [it.task.text for it in w._ordered_task_items()] == ["A", "C", "B", "D"]
+        assert [t.text for t in TaskStore(root / "tasks.json").active_tasks()] == [
+            "A", "C", "B", "D",
+        ]
+
+
+def test_child_highlight_follows_indent(app):
+    """子项的悬停/拖拽底框跟着缩进一块,左边不会多出一截。"""
+    from sticky_tasks.task_item import CHILD_INDENT
+
+    with tempfile.TemporaryDirectory() as d:
+        store, w, parent, child, other = _tree_window(Path(d))
+        parent_rect = w._active_items[parent.id]._highlight_rect()
+        child_rect = w._active_items[child.id]._highlight_rect()
+
+        assert parent_rect.left() == 4
+        assert child_rect.left() == 4 + CHILD_INDENT
+        assert child_rect.right() == parent_rect.right()
+
+def test_row_height_refits_when_chevron_appears(app):
+    """任务刚变成父项时,折叠箭头会占掉约 26px 宽度,行高必须重算。
+
+    否则长文本在窄窗口里会少显示一行(最后一行被裁掉)。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        # 22 个字在 240px 宽度下刚好折成两行,箭头一挤就变三行
+        task = store.add(("一二三四五六七八九十" * 3)[:22])
+        store.add("别的任务")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.resize(240, 400)
+        w.show()
+        app.processEvents()
+
+        item = w._active_items[task.id]
+        w.on_add_subtask(task.id)      # 变成父项:箭头出现,文字可用宽度变小
+        app.processEvents()
+
+        needed = item.label.heightForWidth(item.label.width())
+        assert item.label.height() >= needed
+
+
+# ---- 回归:独立窗口 / 加号悬停 / 面板让位 / 隐私模式 ----
+
+def test_floating_windows_are_not_owned_by_main_window(app):
+    """设置/历史窗口必须是不挂父窗口的独立窗口。
+
+    挂父窗口时系统会把它们当"附属窗口",永远压在便签上面,
+    三个窗口叠在一起时点主窗口也顶不到最前。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        w = MainWindow(store, settings_path=Path(d) / "settings.json")
+        w.show()
+        app.processEvents()
+        w.open_settings()
+        w.open_history()
+        app.processEvents()
+
+        for win in (w._settings_win, w._history_win):
+            assert win.parent() is None
+            assert win.windowFlags() & Qt.Tool
+            assert win.isVisible()
+
+        w.close()
+        app.processEvents()
+        assert not w._settings_win.isVisible()
+        assert not w._history_win.isVisible()
+
+
+def test_floating_window_sits_beside_the_note(app):
+    """独立窗口默认摆在便签右侧,不压住便签。"""
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        w = MainWindow(store, settings_path=Path(d) / "settings.json")
+        w.move(40, 60)
+        w.show()
+        app.processEvents()
+        w.open_settings()
+        app.processEvents()
+
+        assert w._settings_win.x() >= w.frameGeometry().right()
+
+
+def test_plus_button_highlights_on_hover(app):
+    """行尾加号悬停时要换成强调色,不能一直灰着。"""
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        task = store.add("任务")
+        w = MainWindow(store, settings_path=Path(d) / "settings.json")
+        w.show()
+        app.processEvents()
+        plus = w._active_items[task.id].plus
+        plus.set_active(True)
+        normal = plus.grab().toImage()
+
+        plus.enterEvent(QEnterEvent(QPointF(8, 8), QPointF(8, 8), QPointF(8, 8)))
+        assert plus._hovered is True
+        assert plus.grab().toImage() != normal
+
+        plus.leaveEvent(QEvent(QEvent.Leave))
+        assert plus._hovered is False
+        assert plus.grab().toImage() == normal
+
+
+def test_dragging_window_clears_panel_lift(app):
+    """展开面板时自动上移过,用户再拖窗口后补偿量必须作废。
+
+    否则退出时存的位置会比实际低一截,下次启动窗口往下跳。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        task = store.add("做完的")
+        store.complete(task.id)
+        w = MainWindow(store, settings_path=root / "settings.json")
+        screen = QApplication.primaryScreen().availableGeometry()
+        w.resize(320, 320)
+        w.move(screen.left() + 40, screen.bottom() - 320 + 1)
+        w.show()
+        app.processEvents()
+        w.toggle_completed()
+        app.processEvents()
+        assert w._panel_lift > 0
+
+        # 模拟按住标题栏拖动
+        w._drag_pos = QPoint(10, 10)
+        w.mouseMoveEvent(QMouseEvent(
+            QEvent.MouseMove,
+            QPointF(10, 10),
+            QPointF(60, 160),
+            Qt.NoButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        ))
+        app.processEvents()
+        assert w._panel_lift == 0
+
+        real_y = w.y()
+        w._snapshot_geometry()
+        assert w.settings.window_y == real_y
+
+
+def test_privacy_mode_refits_expanded_panel(app):
+    """眼睛切到隐藏后,已完成面板要按掩码高度重算,不能空出一大截。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        task = store.add("很长的任务" * 20)
+        store.complete(task.id)
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.resize(320, 460)
+        w.show()
+        app.processEvents()
+        w.toggle_completed()
+        app.processEvents()
+        tall = w.completed_panel.height()
+
+        w.set_text_hidden(True)
+        app.processEvents()
+        assert w.completed_panel.height() < tall
+        assert w.completed_panel.height() == w.completed_panel.content_height()
+
+        w.set_text_hidden(False)
+        app.processEvents()
+        assert w.completed_panel.height() == tall
+
+
+def test_history_window_follows_interface_language(app):
+    """英文界面下历史窗口不能还是中文。"""
+    from sticky_tasks.history_window import HistoryWindow
+    from sticky_tasks.i18n import set_language
+
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        task = store.add("任务")
+        store.complete(task.id)
+        set_language("en")
+        try:
+            win = HistoryWindow(store)
+            assert win.windowTitle() == "History"
+            assert win.tree.headerItem().text(0) == "Task"
+            assert win.select_all_btn.text() == "Select all"
+            assert win.count_label.text() == "Items: 1"
+        finally:
+            set_language("zh")
+
+
+def test_history_window_syncs_when_task_completed_or_deleted(app):
+    """历史窗口开着时,主窗口里完成/删除的任务要立刻出现在里面。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        done = store.add("要完成的")
+        gone = store.add("要删除的")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+        w.open_history()
+        app.processEvents()
+        history = w._history_win
+        assert history.tree.topLevelItemCount() == 0
+
+        w.on_complete(done.id)
+        app.processEvents()
+        texts = [
+            history.tree.topLevelItem(i).text(0)
+            for i in range(history.tree.topLevelItemCount())
+        ]
+        assert texts == ["要完成的"]
+
+        w.on_delete(gone.id)
+        app.processEvents()
+        texts = {
+            history.tree.topLevelItem(i).text(0)
+            for i in range(history.tree.topLevelItemCount())
+        }
+        assert texts == {"要完成的", "要删除的"}
+
+
+def test_history_window_keeps_checks_after_refresh(app):
+    """主窗口完成任务触发历史刷新时,不能把已勾选的项清掉。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        first = store.add("先完成的")
+        second = store.add("后完成的")
+        store.complete(first.id)
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+        w.open_history()
+        app.processEvents()
+        history = w._history_win
+        history.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+
+        w.on_complete(second.id)
+        app.processEvents()
+
+        assert history._checked_ids() == [first.id]
+
+
+# ---- 回归:空名字父项不能连带历史子项被永久删除 ----
+
+def test_startup_cleanup_keeps_completed_child_of_empty_parent(app):
+    """空名字父项 + 已完成的子项:启动清理不能把子项一起永久删掉。
+
+    这种数据界面造不出来(空任务失焦即删),但手改或损坏的 tasks.json 可能有。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        parent = store.add("")
+        child = store.add("写周报", parent_id=parent.id)
+        store.complete(child.id)
+
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+
+        assert store.get(parent.id) is not None
+        assert store.get(child.id) is not None
+        assert store.get(child.id).completed is True
+        w.close()
+
+
+def test_deleting_empty_parent_keeps_child_in_history(app):
+    """手动删掉空名字父项时,子项进历史,不能被永久抹掉。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+
+        # 窗口起来之后再造这种数据,避开启动清理
+        parent = store.add("")
+        child = store.add("写周报", parent_id=parent.id)
+        store.complete(child.id)
+
+        w.on_delete(parent.id)
+        app.processEvents()
+
+        assert store.get(child.id) is not None
+        assert store.get(child.id).deleted is True
+        assert store.get(parent.id).deleted is True
+        w.close()

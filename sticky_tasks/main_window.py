@@ -51,6 +51,21 @@ from .app_settings import AppSettings, Theme
 from .settings_dialog import SettingsWindow
 from .history_window import HistoryWindow
 
+
+def _set_native_topmost(widget, pinned: bool) -> bool:
+    """Windows 原生改 z-order(不重建窗口、不闪烁)。不可用时返回 False。"""
+    if _user32 is None or not widget.isVisible():
+        return False
+    HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
+    return bool(_user32.SetWindowPos(
+        int(widget.winId()),
+        HWND_TOPMOST if pinned else HWND_NOTOPMOST,
+        0, 0, 0, 0,
+        SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+    ))
+
+
 def build_qss(t: Theme) -> str:
     """根据主题动态生成 QSS。"""
     bg = t.bg_color
@@ -687,13 +702,19 @@ class MainWindow(QWidget):
         self._empty_hint.setVisible(not self._active_items)
 
     def load_tasks(self):
-        # 清理上次退出时残留的空任务(新建后未输入即退出所致)
-        empty_ids = [t.id for t in self.store.active_tasks() if not t.text.strip()]
+        # 清理上次退出时残留的空任务(新建后未输入即退出所致)。
+        # 只有「没有任何后代」时才永久删除:空任务要是挂着子项(哪怕是已完成、
+        # 已经进了历史的),permanent_delete 会把后代一起抹掉,历史就没了。
+        empty_ids = [
+            t.id for t in self.store.active_tasks()
+            if not t.text.strip() and not self.store.descendants(t.id)
+        ]
         if empty_ids:
             self.store.permanent_delete(empty_ids)
-        for t in self.store.active_tasks():
+        for t in self.store.ordered_active():
             self._add_item_widget(t, focus=False, animate=False)
-        self.completed_panel.set_tasks(self.store.completed_tasks())
+        self._sync_tree()
+        self.completed_panel.set_tasks(self.store.completed_entries())
         self._update_footer()
         self._update_empty_hint()
 
@@ -704,6 +725,8 @@ class MainWindow(QWidget):
         item.completed.connect(self.on_complete)
         item.text_changed.connect(self.on_text_changed)
         item.delete_requested.connect(self.on_delete)
+        item.collapse_toggled.connect(self.on_toggle_collapse)
+        item.subtask_requested.connect(self.on_add_subtask)
         item.drag_started.connect(self._on_task_drag_started)
         item.drag_moved.connect(self._on_task_drag_moved)
         item.drag_finished.connect(self._on_task_drag_finished)
@@ -720,6 +743,44 @@ class MainWindow(QWidget):
             item.start_edit()
         self._update_empty_hint()
         return item
+
+    def _sync_tree(self):
+        """按数据层顺序刷新行顺序、缩进、折叠箭头与可见性。
+
+        列表布局里始终保留全部活跃行(折叠的子项只是隐藏,不是移除),
+        这样布局索引与树序一一对应,拖拽和缩进都不用做索引换算。
+        """
+        tasks = self.store.ordered_active()
+        ids = {task.id for task in tasks}
+        for task in tasks:
+            if task.id not in self._active_items:
+                self._add_item_widget(task, focus=False, animate=True)
+        for tid in list(self._active_items):
+            if tid not in ids:
+                item = self._active_items.pop(tid)
+                self.list_layout.removeWidget(item)
+                item.deleteLater()
+
+        for index, task in enumerate(tasks):
+            item = self._active_items[task.id]
+            current = self.list_layout.itemAt(index)
+            if current is not None and current.widget() is item:
+                continue
+            self.list_layout.removeWidget(item)
+            self.list_layout.insertWidget(index, item)
+
+        for task in tasks:
+            item = self._active_items[task.id]
+            children = self.store.active_children(task.id)
+            parent = self.store.get(task.parent_id) if task.parent_id else None
+            item.set_tree_state(
+                1 if task.parent_id else 0,
+                bool(children),
+                task.collapsed,
+            )
+            item.setVisible(not (parent is not None and parent.collapsed))
+        self.list_layout.activate()
+        self._update_empty_hint()
 
     def _fade_in(self, item):
         """新任务行淡入,完成后移除特效减少渲染开销。"""
@@ -741,36 +802,67 @@ class MainWindow(QWidget):
             return
         task = self.store.add("")
         self._add_item_widget(task, focus=True)
+        self._sync_tree()
 
     def on_complete(self, task_id):
         task = self.store.get(task_id)
         if task is None:
             return
-        if task.text.strip() == "":
+        children = self.store.active_children(task_id)
+        if task.text.strip() == "" and not children:
             # 空任务:直接删除,不进已完成栏
             self.on_delete(task_id, permanent=True)
             return
         self.store.complete(task_id)
-        item = self._active_items.pop(task_id, None)
-        if item is not None:
-            self.list_layout.removeWidget(item)
-            item.deleteLater()
-        self.completed_panel.set_tasks(self.store.completed_tasks())
+        self._sync_tree()
+        self.completed_panel.set_tasks(self.store.completed_entries())
         self._sync_expanded_panel_height()
         self._update_footer()
-        self._update_empty_hint()
+        self._refresh_history_window()
 
     def on_restore(self, task_id):
         self.store.restore(task_id)
-        self.completed_panel.set_tasks(self.store.completed_tasks())
+        self.completed_panel.set_tasks(self.store.completed_entries())
         self._sync_expanded_panel_height()
-        task = self.store.get(task_id)
-        if task is not None:
-            self._add_item_widget(task, focus=False)
+        self._sync_tree()
         self._update_footer()
+        self._refresh_history_window()
 
     def on_text_changed(self, task_id, text):
         self.store.update_text(task_id, text)
+
+    # ---- 层级操作 ----
+    def on_toggle_collapse(self, task_id):
+        if self._locked:
+            return
+        if self.store.toggle_collapse(task_id) is None:
+            return
+        self._sync_tree()
+
+    def on_add_subtask(self, task_id):
+        """行尾加号:给这条任务新建子项,并直接进入编辑。"""
+        if self._locked:
+            return
+        parent = self.store.get(task_id)
+        if parent is None or parent.parent_id:
+            return      # 只支持两层
+        task = self.store.add("", parent_id=task_id)
+        self._sync_tree()
+        item = self._active_items.get(task.id)
+        if item is None:
+            return
+        item.start_edit()
+        self._reveal_item(item)
+
+    def _reveal_item(self, item):
+        """把刚建的行滚进可视区:子项可能落在窗口下方看不见。"""
+        def reveal():
+            try:
+                self.scroll.ensureWidgetVisible(item, 0, 12)
+            except RuntimeError:
+                pass    # 行已被删掉(新建后没输入内容)
+
+        QTimer.singleShot(0, reveal)
 
     def _ordered_task_items(self):
         return [
@@ -793,28 +885,82 @@ class MainWindow(QWidget):
         self._task_drag_global_pos = global_pos
         self._reorder_dragged_task(global_pos)
 
+    def _dragged_block(self):
+        """被拖拽的行连同它的子行:折叠时子行也得跟着走,否则结构会散。"""
+        dragged_id = self._dragged_task_id
+        if dragged_id is None:
+            return []
+        block = []
+        for task in [self.store.get(dragged_id)] + self.store.children_of(dragged_id):
+            if task is None:
+                continue
+            item = self._active_items.get(task.id)
+            if item is not None:
+                block.append(item)
+        return block
+
+    def _drag_signature(self):
+        return [(item.task.id, item.level) for item in self._ordered_task_items()]
+
+    def _drop_slot(self, items, block, pointer_y):
+        """算出插入位置:(插到哪一行之前, 新层级);None 表示插到末尾。
+
+        层级跟随插入点下面那一行——落在子项区就变成那一组的子项,
+        落在顶层行之间就是顶层,末尾跟随最后一行的层级。
+        """
+        visible = [item for item in items if item not in block and item.isVisible()]
+        boundary = len(visible)
+        for index, item in enumerate(visible):
+            if pointer_y < item.geometry().center().y():
+                boundary = index
+                break
+        if boundary < len(visible):
+            anchor = visible[boundary]
+            level = 1 if anchor.task.parent_id else 0
+        elif visible:
+            anchor = None
+            level = 1 if visible[-1].task.parent_id else 0
+        else:
+            anchor, level = None, 0
+        # 带子项的块只能在顶层移动:落到子项区就改插到该组之前(或列表末尾)
+        if level > 0 and len(block) > 1:
+            level = 0
+            if anchor is not None:
+                group_id = anchor.task.parent_id
+                anchor = next(
+                    (item for item in visible if item.task.id == group_id), None
+                )
+        return anchor, level
+
     def _reorder_dragged_task(self, global_pos):
-        dragged = self._active_items.get(self._dragged_task_id)
-        if dragged is None:
+        block = self._dragged_block()
+        if not block:
             return
+        dragged = block[0]
         items = self._ordered_task_items()
         if dragged not in items:
             return
 
+        before = self._drag_signature()
         pointer_y = self.list_widget.mapFromGlobal(global_pos).y()
-        others = [item for item in items if item is not dragged]
-        target_index = len(others)
-        for index, item in enumerate(others):
-            if pointer_y < item.geometry().center().y():
-                target_index = index
-                break
-        if target_index == items.index(dragged):
-            return
+        anchor, level = self._drop_slot(items, block, pointer_y)
 
-        self.list_layout.removeWidget(dragged)
-        self.list_layout.insertWidget(target_index, dragged)
+        for widget in block:
+            self.list_layout.removeWidget(widget)
+        if anchor is not None:
+            insert_at = self.list_layout.indexOf(anchor)
+        else:
+            insert_at = self.list_layout.indexOf(self._inline_add_btn)
+        if insert_at < 0:
+            insert_at = max(0, self.list_layout.count() - 1)
+        for offset, widget in enumerate(block):
+            self.list_layout.insertWidget(insert_at + offset, widget)
         self.list_layout.activate()
-        self._task_drag_order_changed = True
+        dragged.set_level(level)
+        # 标志必须"一旦变过就保持":真实拖动是一小步一小步移动的,最后几步
+        # 往往不改变顺序,若每次都覆盖成 False,松手时就会丢掉整次拖动。
+        if self._drag_signature() != before:
+            self._task_drag_order_changed = True
 
     def _auto_scroll_task_drag(self):
         if self._dragged_task_id is None or self._task_drag_global_pos is None:
@@ -841,18 +987,23 @@ class MainWindow(QWidget):
             return
         self._task_drag_scroll_timer.stop()
         if self._task_drag_order_changed:
-            ordered_items = self._ordered_task_items()
-            ordered_ids = [item.task.id for item in ordered_items]
-            self.store.reorder_active(ordered_ids)
-            self._active_items = {item.task.id: item for item in ordered_items}
+            rows = [(item.task.id, item.level) for item in self._ordered_task_items()]
+            self.store.apply_tree_layout(rows)
         self._dragged_task_id = None
         self._task_drag_global_pos = None
         self._task_drag_order_changed = False
+        self._sync_tree()
 
     def on_delete(self, task_id, permanent=False):
         task = self.store.get(task_id)
-        # 从未有过内容的任务(如点 + 后未输入直接取消)不留历史记录
-        if task is not None and task.text.strip() == "":
+        # 从未有过内容的任务(如点 + 后未输入直接取消)不留历史记录;
+        # 但它要是还有后代(含已完成/已删除的子项),就不能永久删除——
+        # permanent_delete 会连后代一起抹掉,把历史里的子项也带走
+        if (
+            task is not None
+            and task.text.strip() == ""
+            and not self.store.descendants(task_id)
+        ):
             permanent = True
         if permanent:
             deleted = self.store.permanent_delete([task_id])
@@ -860,15 +1011,12 @@ class MainWindow(QWidget):
             deleted = [self.store.delete(task_id)]
         if not deleted or deleted[0] is None:
             return
-        item = self._active_items.pop(task_id, None)
-        if item is not None:
-            self.list_layout.removeWidget(item)
-            item.deleteLater()
+        self._sync_tree()
         # 已完成任务删除后也要刷新面板
-        self.completed_panel.set_tasks(self.store.completed_tasks())
+        self.completed_panel.set_tasks(self.store.completed_entries())
         self._sync_expanded_panel_height()
         self._update_footer()
-        self._update_empty_hint()
+        self._refresh_history_window()
 
     # ---- 已完成面板展开/折叠(向下扩展窗口高度,不挤压任务列表)----
     def toggle_completed(self):
@@ -1047,36 +1195,49 @@ class MainWindow(QWidget):
             win.show()
             win.raise_()
             win.activateWindow()
+            self._sync_floating_topmost()
             return
-        win = SettingsWindow(self.settings, parent=self)
+        # 不挂父窗口:挂父窗口会被系统当成"附属窗口",永远压在便签上面,
+        # 点主窗口也顶不到最前(见 issue:三窗口叠放时主窗口无法置顶)。
+        win = SettingsWindow(self.settings)
         win.changed.connect(self._on_settings_changed)
         win.history_requested.connect(self.open_history)
         self._settings_win = win
+        self._place_floating(win)
         win.show()
+        self._sync_floating_topmost()
 
     def open_history(self):
         win = getattr(self, "_history_win", None)
         if win is None:
-            win = HistoryWindow(self.store, parent=self)
+            win = HistoryWindow(self.store)
             win.changed.connect(self._reload_task_views)
             self._history_win = win
+            self._place_floating(win)
         win.refresh()
         win.set_text_hidden(self._text_hidden)
         win.show()
         win.raise_()
         win.activateWindow()
+        self._sync_floating_topmost()
+
+    def _refresh_history_window(self):
+        """历史窗口开着时立刻同步:主窗口里完成/删除的任务要马上出现在历史里。"""
+        win = getattr(self, "_history_win", None)
+        if win is not None and win.isVisible():
+            win.refresh()
 
     def _reload_task_views(self):
         for item in self._active_items.values():
             self.list_layout.removeWidget(item)
             item.deleteLater()
         self._active_items.clear()
-        for task in self.store.active_tasks():
+        for task in self.store.ordered_active():
             self._add_item_widget(task, focus=False, animate=False)
-        self.completed_panel.set_tasks(self.store.completed_tasks())
+        self._sync_tree()
+        self.completed_panel.set_tasks(self.store.completed_entries())
         self._sync_expanded_panel_height()
         self._update_footer()
-        self._update_empty_hint()
 
     def _on_settings_changed(self):
         """设置变动立即预览，短时间内的连续磁盘写入合并保存。"""
@@ -1109,6 +1270,10 @@ class MainWindow(QWidget):
         菜单"退出"走 QApplication.quit(),不触发 closeEvent,
         若只依赖 closeEvent,窗口位置/大小会丢失。
         """
+        # 后台线程(检查更新)还在跑的话要先等它,否则进程退出时会 abort
+        win = getattr(self, "_settings_win", None)
+        if win is not None:
+            win.wait_for_background_tasks()
         self._snapshot_geometry()
         self._settings_dirty = True
         self._flush_settings_save()
@@ -1171,16 +1336,36 @@ class MainWindow(QWidget):
     # ---- 图钉置顶 ----
     def _apply_topmost_native(self, pinned):
         """Windows 原生改 z-order(不重建窗口、不闪烁)。不可用时返回 False。"""
-        if _user32 is None or not self.isVisible():
-            return False
-        HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
-        SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
-        return bool(_user32.SetWindowPos(
-            int(self.winId()),
-            HWND_TOPMOST if pinned else HWND_NOTOPMOST,
-            0, 0, 0, 0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
-        ))
+        return _set_native_topmost(self, pinned)
+
+    def _sync_floating_topmost(self):
+        """设置/历史窗口不挂主窗口,置顶态得手动同步,否则会被便签盖住。"""
+        for win in (
+            getattr(self, "_settings_win", None),
+            getattr(self, "_history_win", None),
+        ):
+            if win is not None and win.isVisible():
+                _set_native_topmost(win, self._always_on_top)
+
+    def _place_floating(self, win):
+        """把独立窗口摆在便签旁边:右侧优先,放不下改左侧,再夹进屏幕。"""
+        screen = (
+            QApplication.screenAt(self.frameGeometry().center())
+            or QApplication.primaryScreen()
+        )
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        hint = win.sizeHint()
+        w = max(win.width(), hint.width())
+        h = max(win.height(), hint.height())
+        gap = 12
+        x = self.frameGeometry().right() + gap
+        if x + w > area.right():
+            x = self.frameGeometry().left() - gap - w
+        x = min(max(x, area.left()), area.right() - w + 1)
+        y = min(max(self.y(), area.top()), area.bottom() - h + 1)
+        win.move(x, y)
 
     def showEvent(self, event):
         """每次窗口(重)显示后按当前置顶设置校正层级。
@@ -1210,6 +1395,8 @@ class MainWindow(QWidget):
             self.setGeometry(geo)
             if was_visible:
                 self.show()
+        # 独立窗口跟着一起置顶/取消置顶
+        self._sync_floating_topmost()
         self._settings_dirty = True
         self._settings_save_timer.start()
 
@@ -1221,6 +1408,8 @@ class MainWindow(QWidget):
         for item in self._active_items.values():
             item.set_text_hidden(hidden)
         self.completed_panel.set_text_hidden(hidden)
+        # 掩码替换掉了长文本,面板高度得跟着重算,否则会空出一截
+        self._sync_expanded_panel_height()
         win = getattr(self, "_history_win", None)
         if win is not None:
             win.set_text_hidden(hidden)
@@ -1297,6 +1486,8 @@ class MainWindow(QWidget):
         return Qt.ArrowCursor
 
     def _do_resize(self, global_pos):
+        # 用户手动改过窗口,之前为展开面板自动让出的位移就失效了
+        self._panel_lift = 0
         g = self._resize_start_geo
         dx = global_pos.x() - self._resize_origin.x()
         dy = global_pos.y() - self._resize_origin.y()
@@ -1406,6 +1597,8 @@ class MainWindow(QWidget):
             event.accept()
             return
         if self._drag_pos is not None and (event.buttons() & Qt.LeftButton):
+            # 用户自己拖过窗口后,之前为展开面板自动上移的量就失效了
+            self._panel_lift = 0
             self.move(event.globalPosition().toPoint() - self._drag_pos)
             event.accept()
             return

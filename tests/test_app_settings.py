@@ -225,3 +225,54 @@ def test_language_confirm_restart_now_calls_restart(app, monkeypatch):
     assert settings.language == "en"
     assert restarted == [True]                # 触发了重启
     set_language("zh")
+
+
+# ---- 回归:语言切换时机 / 检查更新不阻塞 ----
+
+def test_language_confirm_keeps_current_ui_until_restart(app, monkeypatch):
+    """确认切换后只存设置,不立刻改全局语言(否则界面中英混排)。"""
+    from sticky_tasks.i18n import get_language, set_language
+
+    _patch_message_boxes(monkeypatch, [True, False])
+    settings = AppSettings(language="zh")
+    window = SettingsWindow(settings)
+    window._lang_combo.setCurrentIndex(1)
+
+    assert settings.language == "en"
+    assert get_language() == "zh"      # 界面语言没变,等重启
+    set_language("zh")
+
+
+def test_update_check_runs_in_background(app, monkeypatch):
+    """检查更新走后台线程:点击立即返回,按钮先禁用,结果回来再提示。"""
+    import time
+
+    from sticky_tasks import dialogs, updater
+
+    window = SettingsWindow(AppSettings())
+    window.show()
+    app.processEvents()
+
+    def slow_check(_version):
+        time.sleep(0.4)
+        return None
+
+    monkeypatch.setattr(updater, "check_for_update", slow_check)
+    shown = []
+    monkeypatch.setattr(dialogs, "information", lambda *a, **k: shown.append(a))
+
+    started = time.time()
+    window._check_update()
+    assert time.time() - started < 0.2          # 没有同步等网络
+    assert window._update_btn.isEnabled() is False
+    assert window._update_btn.text() == "正在检查更新…"
+
+    deadline = time.time() + 5
+    while time.time() < deadline and not (shown and window._update_btn.isEnabled()):
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+
+    assert shown                                  # 结果回来了
+    assert window._update_btn.isEnabled() is True
+    window.close()

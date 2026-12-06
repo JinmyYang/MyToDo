@@ -47,7 +47,7 @@ _TRANSLATIONS = {
         "common.restart_now": "立即重启",
         "common.later": "稍后",
         # ---- 主窗口 ----
-        "app.running": (
+"app.running": (
             "{name} 已在运行，但没能把它的窗口叫出来。\n\n"
             "可以在任务管理器结束 MyToDo/python 进程后重试，"
             "或者直接再启动一个实例（两个实例同时写任务文件可能丢数据）。"
@@ -80,7 +80,29 @@ _TRANSLATIONS = {
         "task.mark_done": "标记为完成",
         "task.edit": "编辑",
         "task.delete": "删除",
+        "task.add_subtask": "新建子项",
+        "task.collapse": "折叠子项",
+        "task.expand": "展开子项",
         "task.edit_placeholder": "输入任务…",
+        "task.empty": "(空任务)",
+        # ---- 已完成面板 ----
+        "completed.restore_hint": "恢复到任务列表",
+        "completed.restore_with_parent_hint": "连同上级一起恢复",
+        # ---- 历史任务窗口 ----
+        "history.title": "历史任务",
+        "history.col_task": "任务",
+        "history.col_parent": "上级任务",
+        "history.col_status": "状态",
+        "history.col_time": "时间",
+        "history.select_all": "全选",
+        "history.restore": "恢复到任务列表",
+        "history.restore_n": "恢复到任务列表 ({n})",
+        "history.delete": "永久删除",
+        "history.delete_n": "永久删除 ({n})",
+        "history.status_deleted": "已删除",
+        "history.status_completed": "已完成",
+        "history.count": "共 {n} 项",
+        "history.delete_confirm": "确定永久删除选中的 {n} 个任务吗？此操作无法恢复。",
         # ---- 设置窗口 ----
         "settings.title": "设置",
         "settings.presets": "预设",
@@ -97,6 +119,7 @@ _TRANSLATIONS = {
         "settings.history_btn": "查看历史任务",
         "settings.save_preset_btn": "保存为自定义预设",
         "settings.check_update_btn": "检查更新",
+        "settings.checking_update": "正在检查更新…",
         "settings.custom_preset_tip": "自定义预设",
         "settings.no_custom_preset": "尚未保存自定义预设",
         "settings.pick_bg": "选择背景颜色",
@@ -118,7 +141,7 @@ _TRANSLATIONS = {
         "common.restart_now": "Restart now",
         "common.later": "Later",
         # ---- Main window ----
-        "app.running": (
+"app.running": (
             "{name} is already running but its window could not be brought up.\n\n"
             "End the MyToDo/python process in Task Manager and retry, or start "
             "another instance anyway (two instances writing tasks may lose data)."
@@ -152,7 +175,29 @@ _TRANSLATIONS = {
         "task.mark_done": "Mark as done",
         "task.edit": "Edit",
         "task.delete": "Delete",
+        "task.add_subtask": "Add subtask",
+        "task.collapse": "Collapse subtasks",
+        "task.expand": "Expand subtasks",
         "task.edit_placeholder": "Type a task…",
+        "task.empty": "(empty task)",
+        # ---- Completed panel ----
+        "completed.restore_hint": "Restore to the task list",
+        "completed.restore_with_parent_hint": "Restore together with its parent",
+        # ---- History window ----
+        "history.title": "History",
+        "history.col_task": "Task",
+        "history.col_parent": "Parent",
+        "history.col_status": "Status",
+        "history.col_time": "Time",
+        "history.select_all": "Select all",
+        "history.restore": "Restore to list",
+        "history.restore_n": "Restore to list ({n})",
+        "history.delete": "Delete permanently",
+        "history.delete_n": "Delete permanently ({n})",
+        "history.status_deleted": "Deleted",
+        "history.status_completed": "Completed",
+        "history.count": "Items: {n}",
+        "history.delete_confirm": "Permanently delete the {n} selected tasks? This cannot be undone.",
         # ---- Settings window ----
         "settings.title": "Settings",
         "settings.presets": "Presets",
@@ -169,6 +214,7 @@ _TRANSLATIONS = {
         "settings.history_btn": "View history",
         "settings.save_preset_btn": "Save as preset",
         "settings.check_update_btn": "Check for updates",
+        "settings.checking_update": "Checking for updates…",
         "settings.custom_preset_tip": "Custom preset",
         "settings.no_custom_preset": "No custom preset saved",
         "settings.pick_bg": "Pick background color",

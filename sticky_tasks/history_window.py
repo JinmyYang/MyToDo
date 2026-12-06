@@ -6,10 +6,11 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTreeWidget,
-    QTreeWidgetItem, QMessageBox, QAbstractItemView,
+    QTreeWidgetItem, QMessageBox, QAbstractItemView, QHeaderView,
 )
 
 from . import dialogs
+from .i18n import t
 from .task_item import TEXT_MASK
 
 
@@ -56,8 +57,10 @@ class HistoryWindow(QWidget):
     def __init__(self, store, parent=None):
         super().__init__(parent)
         self.store = store
-        self.setWindowTitle("历史任务")
-        self.setWindowFlags(Qt.Window | Qt.WindowCloseButtonHint)
+        self.setWindowTitle(t("history.title"))
+        # 独立窗口(不挂主窗口):挂父窗口会被系统当成"附属窗口",
+        # 永远压在父窗口上面,点主窗口也顶不到最前。
+        self.setWindowFlags(Qt.Tool | Qt.WindowCloseButtonHint)
         self.setStyleSheet(HISTORY_QSS)
         self.resize(620, 440)
         self._text_hidden = False  # 隐私模式:任务文本显示为掩码
@@ -70,7 +73,7 @@ class HistoryWindow(QWidget):
         root.setSpacing(10)
 
         title_row = QHBoxLayout()
-        title = QLabel("历史任务")
+        title = QLabel(t("history.title"))
         title.setObjectName("title")
         title_row.addWidget(title)
         title_row.addStretch()
@@ -79,29 +82,37 @@ class HistoryWindow(QWidget):
         root.addLayout(title_row)
 
         self.tree = QTreeWidget()
-        self.tree.setColumnCount(3)
-        self.tree.setHeaderLabels(["任务", "状态", "时间"])
+        self.tree.setColumnCount(4)
+        self.tree.setHeaderLabels([
+            t("history.col_task"),
+            t("history.col_parent"),
+            t("history.col_status"),
+            t("history.col_time"),
+        ])
         self.tree.setRootIsDecorated(False)
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.header().setStretchLastSection(False)
-        self.tree.header().resizeSection(0, 340)
-        self.tree.header().resizeSection(1, 80)
-        self.tree.header().resizeSection(2, 150)
+        # 任务列吃掉剩余宽度;其余三列按内容给固定宽度
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.header().resizeSection(1, 130)
+        self.tree.header().resizeSection(2, 70)
+        # 时间列要放得下「2026-12-06 11:52」(实测约 152px),窄了会变成省略号
+        self.tree.header().resizeSection(3, 170)
         self.tree.itemChanged.connect(self._update_actions)
         root.addWidget(self.tree, 1)
 
         actions = QHBoxLayout()
-        self.select_all_btn = QPushButton("全选")
+        self.select_all_btn = QPushButton(t("history.select_all"))
         self.select_all_btn.setCursor(QCursor(Qt.PointingHandCursor))
         self.select_all_btn.clicked.connect(self._toggle_all)
         actions.addWidget(self.select_all_btn)
         actions.addStretch()
-        self.restore_btn = QPushButton("恢复到任务列表")
+        self.restore_btn = QPushButton(t("history.restore"))
         self.restore_btn.setCursor(QCursor(Qt.PointingHandCursor))
         self.restore_btn.clicked.connect(self.restore_selected)
         actions.addWidget(self.restore_btn)
-        self.delete_btn = QPushButton("永久删除")
+        self.delete_btn = QPushButton(t("history.delete"))
         self.delete_btn.setObjectName("danger")
         self.delete_btn.setCursor(QCursor(Qt.PointingHandCursor))
         self.delete_btn.clicked.connect(self.delete_selected)
@@ -109,27 +120,46 @@ class HistoryWindow(QWidget):
         root.addLayout(actions)
 
     def refresh(self):
+        # 保留已勾选项:主窗口那边完成任务时也会刷新,别把用户选到一半的勾去掉
+        checked = set(self._checked_ids())
         self.tree.blockSignals(True)
         self.tree.clear()
         tasks = self.store.history_tasks()
         for task in tasks:
-            status = "已删除" if task.deleted else "已完成"
+            status = (
+                t("history.status_deleted") if task.deleted
+                else t("history.status_completed")
+            )
             stamp = task.deleted_at or task.completed_at or task.created_at
-            text = task.text or "(空任务)"
+            text = task.text or t("task.empty")
             if self._text_hidden and task.text:
                 text = TEXT_MASK
             item = QTreeWidgetItem([
                 text,
+                self._parent_text(task),
                 status,
                 self._format_time(stamp),
             ])
             item.setData(0, Qt.UserRole, task.id)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(0, Qt.Unchecked)
+            item.setCheckState(
+                0, Qt.Checked if task.id in checked else Qt.Unchecked,
+            )
             self.tree.addTopLevelItem(item)
         self.tree.blockSignals(False)
-        self.count_label.setText(f"共 {len(tasks)} 项")
+        self.count_label.setText(t("history.count", n=len(tasks)))
         self._update_actions()
+
+    def _parent_text(self, task):
+        """历史列表按时间排序、不折叠父子,所以直接标出上级任务名。"""
+        if not task.parent_id:
+            return "—"
+        parent = self.store.get(task.parent_id)
+        if parent is None:
+            return "—"
+        if self._text_hidden and parent.text:
+            return TEXT_MASK
+        return parent.text or t("task.empty")
 
     def set_text_hidden(self, hidden):
         """隐私模式与主窗口同步:重新填充列表。"""
@@ -162,8 +192,12 @@ class HistoryWindow(QWidget):
         count = len(self._checked_ids())
         self.restore_btn.setEnabled(count > 0)
         self.delete_btn.setEnabled(count > 0)
-        self.restore_btn.setText(f"恢复到任务列表 ({count})" if count else "恢复到任务列表")
-        self.delete_btn.setText(f"永久删除 ({count})" if count else "永久删除")
+        self.restore_btn.setText(
+            t("history.restore_n", n=count) if count else t("history.restore")
+        )
+        self.delete_btn.setText(
+            t("history.delete_n", n=count) if count else t("history.delete")
+        )
 
     def restore_selected(self):
         ids = self._checked_ids()
@@ -180,8 +214,8 @@ class HistoryWindow(QWidget):
         if confirm:
             answer = dialogs.question(
                 self,
-                "永久删除",
-                f"确定永久删除选中的 {len(ids)} 个任务吗？此操作无法恢复。",
+                t("history.delete"),
+                t("history.delete_confirm", n=len(ids)),
             )
             if answer != QMessageBox.Yes:
                 return

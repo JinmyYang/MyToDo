@@ -9,6 +9,7 @@ project0711 — **MyToDo**，一个**桌面任务便签软件**(本地运行,Win
 - 半透明、无边框、普通窗口层级(非置顶),能看到壁纸
 - 点加号创建任务,双击任务文字编辑
 - 点任务左侧小圆点 → 任务从桌面消失并标记完成 → 进入"已完成"隐藏栏
+- 支持两层分组:鼠标停在任务行上,行尾出现加号,点它新建子项(已有任务靠拖拽换组),父项可折叠子项
 - 已完成栏可展开,一键把任务恢复回主列表
 - 删除任务进入历史任务,可批量恢复或永久删除
 - 外观可自定义(主题/字体/字号/透明度),支持保存预设
@@ -24,7 +25,7 @@ project0711 — **MyToDo**，一个**桌面任务便签软件**(本地运行,Win
 
 - 语言: Python 3.13
 - GUI 框架: PySide6 (Qt for Python) 6.11
-- 数据持久化: JSON 文件(存于软件目录下的 `.sticky_tasks/tasks.json`,原子写入)
+- 数据持久化: JSON 文件(存于 `%APPDATA%\MyToDo\tasks.json`,原子写入;旧便携版 `.sticky_tasks` 会自动迁入)
 - 版本与名称: `sticky_tasks/__init__.py` 中的 `APP_NAME` / `APP_VERSION`(发 Release 时 tag 用 v{版本号})
 - 测试: pytest
 - 包管理: pip + requirements.txt
@@ -44,9 +45,9 @@ project0711/
 │   ├── app_paths.py         # 数据/日志等路径解析
 │   ├── app_settings.py      # 外观设置模型与主题派生
 │   ├── updater.py           # 检查更新(GitHub Releases API,仓库地址待填)
-│   ├── task_store.py        # 数据层:Task / TaskStore(增删、完成、恢复、JSON 持久化)
+│   ├── task_store.py        # 数据层:Task / TaskStore(增删、完成、恢复、层级、JSON 持久化)
 │   ├── json_io.py           # 原子文件写入
-│   ├── task_item.py         # UI:单个任务项(圆点 + 可编辑文本)
+│   ├── task_item.py         # UI:单个任务项(圆点 + 可编辑文本 + 缩进/折叠箭头)
 │   ├── completed_panel.py   # UI:已完成面板(恢复任务)
 │   ├── history_window.py    # UI:历史任务批量管理窗口
 │   ├── settings_dialog.py   # UI:外观设置窗口
@@ -82,6 +83,16 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/test_gui_smoke.py -v
 
 - **数据与 UI 分离**:`TaskStore` 只管数据和持久化,不依赖 Qt UI;`MainWindow` 持有 store 并在 UI 交互时调用它。这使数据层可单独单测。
 - **任务对象同一引用**:`TaskItem.task` 与 `store.tasks` 中的对象是同一个,UI 改文本时本地与 store 同步。
+- **两层树的存法**:任务仍是一维数组,父子关系靠 `Task.parent_id`;数组顺序即树序(父项后紧跟子项),
+  父项由"前面最近的顶层任务"推导。层级上限 2(`MAX_DEPTH`),`_normalize_tree()` 在加载时把
+  父项已完成/已删除、层级超限、父项不存在的子项统一提升为顶层,避免出现看不见的孤儿。
+- **级联规则**:完成/删除父项会连带子项;恢复父项只带回"同一批完成"的子项(按 `completed_at` 判断),
+  更早就单独完成的子项保持原状。恢复子项时会先把上级恢复成容器(只带这一个子项),
+  兄弟项留在已完成里各自恢复;`restore_many()` 同样会给选中的子项补上上级。
+- **列表渲染**:布局里始终保留全部活跃行(折叠的子项只是 `setVisible(False)`),因此布局索引与树序
+  一一对应,`_sync_tree()` 负责顺序/缩进/折叠箭头/显隐,拖拽和缩进都不用做索引换算。
+- **换层级的入口只有两个**:行尾加号(新建子项,`store.add(parent_id=...)`)和拖拽(`apply_tree_layout`)。
+  刻意不做"缩进/取消缩进"命令,免得留下只能单向操作、又找不到回退方式的坑。
 - **完成动作的边界**:空任务被点完成时直接删除,不进已完成栏(避免空任务堆积)。
 - **圆点不抢焦点**:`TaskItem.dot` 设 `Qt.NoFocus`,点完成时不会触发文本框的 `editingFinished`,避免完成与保存逻辑冲突。
 - **半透明 + 圆角**:窗口 `WA_TranslucentBackground` + 容器 `rgba` 背景,文字保持不透明清晰;圆角外区域透明。
@@ -94,6 +105,21 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/test_gui_smoke.py -v
 - **改动前先看**: 修改既有代码前先读取相关文件,匹配周围风格。
 - **不过度工程**: 优先简单可读的实现;这是自用小工具,不引入非必要依赖。
 - **验证再报告**: 说"完成"前实际运行过测试;失败就如实说明,不粉饰。
+
+## 发版清单
+
+改版本号时这几处必须同步(`tests/test_docs.py` 会检查前两处,漏了跑测试就报错):
+
+1. `sticky_tasks/__init__.py` — `APP_VERSION`(唯一源头)
+2. `docs/index.html` — 下载按钮的 `href`,格式固定为
+   `https://github.com/JinmyYang/MyToDo/releases/download/v{版本号}/MyToDo-Setup-v{版本号}.exe`
+   页面靠 JS 查最新版,接口被限流(403)时就退回这个写死的链接;忘了改会让用户下到旧版本。
+3. `mytodo.iss` — `#define MyAppVersion`
+4. `version_info.txt` — `filevers` / `prodvers` / `FileVersion` / `ProductVersion`
+
+打包发布:`python -m PyInstaller mytodo.spec` → `ISCC.exe mytodo.iss`(产物在 `release/`)
+→ GitHub Release,tag 用 `v{版本号}`,附件名必须是 `MyToDo-Setup-v{版本号}.exe`
+(官网直链和应用内自动更新都按这个名字拼地址,改名会让两者同时失效)。
 
 ## 环境备注
 

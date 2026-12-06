@@ -6,6 +6,14 @@ from pathlib import Path
 from sticky_tasks.task_store import TaskStore
 
 
+def _group(store):
+    """建一个"父项 + 两个子项"的结构,返回 (父, 子1, 子2)。"""
+    parent = store.add("本周")
+    first = store.add("写周报", parent_id=parent.id)
+    second = store.add("回邮件", parent_id=parent.id)
+    return parent, first, second
+
+
 def test_add_and_get(tmp_path):
     store = TaskStore(tmp_path / "tasks.json")
     t = store.add("买牛奶")
@@ -69,7 +77,7 @@ def test_update_text(tmp_path):
     assert store.get(t.id).text == "新文本"
 
 
-def test_reorder_active_tasks_persists_and_preserves_history_slots(tmp_path):
+def test_apply_tree_layout_persists_and_preserves_history_slots(tmp_path):
     path = tmp_path / "tasks.json"
     store = TaskStore(path)
     first = store.add("第一")
@@ -78,12 +86,14 @@ def test_reorder_active_tasks_persists_and_preserves_history_slots(tmp_path):
     third = store.add("第三")
     store.complete(completed.id)
 
-    assert store.reorder_active([third.id, first.id, second.id]) is True
+    assert store.apply_tree_layout([
+        (third.id, 0), (first.id, 0), (second.id, 0),
+    ]) is True
+    # 历史任务在原位置占位,活跃任务按新顺序填进剩下的槽位
     assert [task.id for task in store.tasks] == [third.id, completed.id, first.id, second.id]
 
     loaded = TaskStore(path)
     assert [task.id for task in loaded.active_tasks()] == [third.id, first.id, second.id]
-    assert loaded.reorder_active([third.id, first.id]) is False
 
 
 def test_delete(tmp_path):
@@ -186,3 +196,356 @@ def test_load_skips_bad_records(tmp_path):
     )
     store = TaskStore(p)
     assert len(store.tasks) == 2  # 跳过坏记录,保留好的
+
+
+# ---- 层级(父项 / 子项)----
+
+def test_task_defaults_to_top_level(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    task = store.add("顶层任务")
+    assert task.parent_id is None
+    assert task.level == 0
+    assert task.collapsed is False
+
+
+def test_add_child_attaches_to_parent(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+
+    assert first.parent_id == parent.id
+    assert second.parent_id == parent.id
+    assert first.level == 1 and second.level == 1
+    assert [t.id for t in store.ordered_active()] == [parent.id, first.id, second.id]
+    assert [t.id for t in store.active_children(parent.id)] == [first.id, second.id]
+
+
+def test_add_child_stops_at_two_levels(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+
+    third = store.add("第三层", parent_id=first.id)   # first 自己已经是子项
+    assert third.parent_id is None
+    assert third.level == 0
+    # 父项也不能被塞到别人下面
+    other = store.add("新顶层")
+    assert store.add("第四层", parent_id=parent.id).parent_id == parent.id
+    assert other.parent_id is None
+
+
+def test_add_child_expands_collapsed_parent(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.toggle_collapse(parent.id)
+    assert parent.collapsed is True
+
+    later = store.add("后加的", parent_id=parent.id)
+
+    assert parent.collapsed is False   # 新建的子项要能立刻看见
+    assert store.active_children(parent.id)[-1].id == later.id
+    assert [t.id for t in store.ordered_active()] == [
+        parent.id, first.id, second.id, later.id,
+    ]
+
+
+def test_tree_structure_survives_reload(tmp_path):
+    path = tmp_path / "tasks.json"
+    store = TaskStore(path)
+    parent, first, second = _group(store)
+    store.toggle_collapse(parent.id)
+
+    loaded = TaskStore(path)
+    assert loaded.get(first.id).parent_id == parent.id
+    assert loaded.get(parent.id).collapsed is True
+    assert [t.id for t in loaded.active_children(parent.id)] == [first.id, second.id]
+
+
+def test_collapsed_parent_hides_children_from_visible_list(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    other = store.add("别的")
+
+    assert [t.id for t in store.visible_active()] == [
+        parent.id, first.id, second.id, other.id,
+    ]
+    store.toggle_collapse(parent.id)
+    assert [t.id for t in store.visible_active()] == [parent.id, other.id]
+    # 折叠只是显示层的事,数据顺序不变
+    assert [t.id for t in store.ordered_active()] == [
+        parent.id, first.id, second.id, other.id,
+    ]
+
+
+def test_completing_parent_completes_children(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+
+    store.complete(parent.id)
+
+    assert store.active_tasks() == []
+    assert {t.id for t in store.completed_tasks()} == {
+        parent.id, first.id, second.id,
+    }
+    assert len({t.completed_at for t in store.completed_tasks()}) == 1
+
+
+def test_restoring_parent_restores_cascaded_children(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.complete(parent.id)
+
+    store.restore(parent.id)
+
+    assert [t.id for t in store.ordered_active()] == [
+        parent.id, first.id, second.id,
+    ]
+
+
+def test_restore_keeps_child_completed_before_the_group(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+
+    store.complete(first.id)          # 子项早就单独完成
+    first.completed_at = "2026-01-01T09:00:00"
+    store.save()
+    store.complete(parent.id)         # 之后整组完成
+
+    store.restore(parent.id)
+
+    assert [t.id for t in store.active_tasks()] == [parent.id, second.id]
+    assert store.get(first.id).completed is True
+
+
+def test_deleting_parent_moves_children_to_history(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    other = store.add("保留")
+
+    store.delete(parent.id)
+
+    assert [t.id for t in store.active_tasks()] == [other.id]
+    assert {t.id for t in store.history_tasks()} == {
+        parent.id, first.id, second.id,
+    }
+
+
+def test_permanent_delete_removes_children_too(tmp_path):
+    path = tmp_path / "tasks.json"
+    store = TaskStore(path)
+    parent, first, second = _group(store)
+    other = store.add("保留")
+
+    store.permanent_delete([parent.id])
+
+    assert [t.id for t in store.tasks] == [other.id]
+    assert TaskStore(path).get(first.id) is None
+
+
+def test_restoring_child_brings_its_parent_along(tmp_path):
+    """父项还在已完成里时,恢复子项要把父项一起带回来,而不是把子项提升成顶层。"""
+    store = TaskStore(path := tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.complete(parent.id)
+
+    store.restore(first.id)
+
+    assert store.get(first.id).parent_id == parent.id
+    assert [t.id for t in store.active_tasks()] == [parent.id, first.id]
+    assert [t.id for t in store.completed_tasks()] == [second.id]
+    # 落盘后父子关系不变
+    assert TaskStore(path).get(first.id).parent_id == parent.id
+
+
+def test_load_promotes_child_of_completed_parent(tmp_path):
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps([
+        {"id": "p", "text": "父", "completed": True},
+        {"id": "c", "text": "子", "parent_id": "p"},
+        {"id": "x", "text": "孤儿", "parent_id": "missing"},
+    ]), encoding="utf-8")
+
+    store = TaskStore(path)
+
+    assert store.get("c").parent_id is None
+    assert store.get("x").parent_id is None
+
+
+def test_load_drops_third_level(tmp_path):
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps([
+        {"id": "a", "text": "一"},
+        {"id": "b", "text": "二", "parent_id": "a"},
+        {"id": "c", "text": "三", "parent_id": "b"},
+    ]), encoding="utf-8")
+
+    store = TaskStore(path)
+
+    assert store.get("c").parent_id is None
+
+
+def test_apply_tree_layout_derives_parents_from_levels(tmp_path):
+    path = tmp_path / "tasks.json"
+    store = TaskStore(path)
+    first = store.add("第一")
+    second = store.add("第二")
+    third = store.add("第三")
+
+    assert store.apply_tree_layout([
+        (second.id, 0),
+        (first.id, 1),
+        (third.id, 1),
+    ]) is True
+
+    assert second.parent_id is None
+    assert first.parent_id == second.id
+    assert third.parent_id == second.id
+    assert [t.id for t in store.ordered_active()] == [
+        second.id, first.id, third.id,
+    ]
+    assert [t.id for t in TaskStore(path).ordered_active()] == [
+        second.id, first.id, third.id,
+    ]
+
+
+def test_apply_tree_layout_rejects_unknown_ids(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    first = store.add("第一")
+    assert store.apply_tree_layout([(first.id, 0), ("ghost", 0)]) is False
+
+
+def test_apply_tree_layout_clears_stale_collapse(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.toggle_collapse(parent.id)
+    assert parent.collapsed is True
+
+    # 子项全部移走,父项不再是父项,折叠标记应失效
+    store.apply_tree_layout([
+        (parent.id, 0), (first.id, 0), (second.id, 0),
+    ])
+
+    assert parent.collapsed is False
+
+
+def test_old_json_without_parent_id_still_loads(tmp_path):
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps([
+        {"id": "old", "text": "旧任务", "created_at": "2025-01-01T00:00:00"},
+    ]), encoding="utf-8")
+
+    store = TaskStore(path)
+    assert store.tasks[0].parent_id is None
+    assert store.tasks[0].collapsed is False
+
+
+def test_apply_tree_layout_keeps_parents_at_top_level(tmp_path):
+    """带着子项的行不会被排成子项,否则会冒出第三层。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    other = store.add("另一个")
+
+    store.apply_tree_layout([
+        (other.id, 0), (parent.id, 1), (first.id, 1), (second.id, 1),
+    ])
+
+    assert parent.parent_id is None
+    assert first.parent_id == parent.id
+    assert store.get(first.id).level == 1
+
+
+def test_history_child_keeps_parent_link_after_reload(tmp_path):
+    """历史项要能一直标出上级,重启后不能把这条线索洗掉。"""
+    path = tmp_path / "tasks.json"
+    store = TaskStore(path)
+    parent, first, second = _group(store)
+
+    store.complete(first.id)     # 子项先单独完成
+    store.complete(parent.id)    # 之后整组完成
+
+    loaded = TaskStore(path)
+    assert loaded.get(first.id).parent_id == parent.id
+    assert loaded.get(second.id).parent_id == parent.id
+
+    # 但活跃子项挂在不可见的父项下仍要被提升,否则列表里根本看不到它
+    orphan = TaskStore(tmp_path / "other.json")
+    p = orphan.add("父项")
+    c = orphan.add("子项", parent_id=p.id)
+    orphan.complete(p.id)
+    c.completed = False          # 人为造出"父项已完成、子项还活跃"
+    c.completed_at = None
+    orphan.save()
+
+    reloaded = TaskStore(tmp_path / "other.json")
+    assert reloaded.get(c.id).parent_id is None
+
+
+def test_completed_entries_list_every_task_with_parent_name(tmp_path):
+    """已完成面板逐条列出;子项标出上级,并说明恢复时要带上父项。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+
+    store.complete(parent.id)
+
+    entries = store.completed_entries()
+    assert [task.id for task, _, _ in entries] == [parent.id, first.id, second.id]
+    meta = {
+        task.id: (parent_text, with_parent)
+        for task, parent_text, with_parent in entries
+    }
+    assert meta[parent.id] == ("", False)
+    assert meta[first.id] == ("本周", True)
+
+
+def test_restoring_child_brings_parent_back(tmp_path):
+    """点子项恢复:父项作为容器一起回来,兄弟项留在已完成里。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.complete(parent.id)
+
+    store.restore(first.id)
+
+    assert [t.id for t in store.ordered_active()] == [parent.id, first.id]
+    assert store.get(first.id).parent_id == parent.id
+    assert [t.id for t in store.completed_tasks()] == [second.id]
+
+
+def test_restoring_child_of_deleted_parent_brings_parent_back(tmp_path):
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.delete(parent.id)
+
+    store.restore(first.id)
+
+    assert store.get(parent.id).deleted is False
+    assert store.get(first.id).parent_id == parent.id
+    assert [t.id for t in store.ordered_active()] == [parent.id, first.id]
+
+
+def test_restoring_child_expands_collapsed_parent(tmp_path):
+    """父项若处在折叠态,恢复子项后要展开,否则新回来的行根本看不见。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.toggle_collapse(parent.id)
+    store.complete(parent.id)
+
+    store.restore(first.id)
+
+    assert parent.collapsed is False
+    assert first.id in [t.id for t in store.visible_active()]
+
+def test_restore_many_brings_parent_and_keeps_link(tmp_path):
+    """批量恢复子项时把上级一并带回;数组里子项排在父项前面也不会被提升成顶层。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.complete(parent.id)
+
+    # 人为把子项排到父项前面,模拟恢复/拖拽之后数组顺序被打乱
+    store.tasks = [first, second, parent]
+    store.save()
+
+    restored = store.restore_many([first.id])
+
+    assert {t.id for t in restored} == {parent.id, first.id}
+    assert store.get(first.id).parent_id == parent.id
+    assert [t.id for t in store.ordered_active()] == [parent.id, first.id]
+    # 兄弟项没被选中,继续留在已完成里
+    assert [t.id for t in store.completed_tasks()] == [second.id]
