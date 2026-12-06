@@ -50,7 +50,7 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-首次运行会在 `%APPDATA%\MyToDo\tasks.json` 创建数据文件（旧便携版 `.sticky_tasks` 里的数据会自动迁入）。
+首次运行会在 `%APPDATA%\MyToDo\tasks.json` 创建数据文件。如果用过早期版本（数据存在程序目录的 `.sticky_tasks` 里），首次启动会自动复制到新位置，原文件保留。
 
 ## 使用
 
