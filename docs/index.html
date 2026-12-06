@@ -76,7 +76,7 @@
     <h1>MyToDo</h1>
     <p class="tagline">半透明无边框的桌面任务便签，让待办事项安静地留在桌面上。</p>
     <div class="actions">
-      <a class="btn btn-primary" id="downloadBtn" href="https://github.com/JinmyYang/MyToDo/releases/latest">下载 Windows 版</a>
+      <a class="btn btn-primary" id="downloadBtn" href="https://github.com/JinmyYang/MyToDo/releases/download/v1.2.0/MyToDo-Setup-v1.2.0.exe">下载 Windows 版</a>
       <a class="btn btn-ghost" href="https://github.com/JinmyYang/MyToDo">GitHub 仓库</a>
     </div>
     <p class="version">Windows 10 / 11 · 一键安装 · 无需注册登录 · 完全本地运行</p>
@@ -156,17 +156,19 @@
 </div>
 
 <script>
-  // 下载按钮自动指向最新 Release 的安装包附件。
-  // 只能走 api.github.com:它允许跨域(返回 CORS 头),而 github.com 网页
-  // 会被浏览器 CORS 拦截无法读取重定向终点。限流风险可控:应用内检查
-  // 更新已改走网页重定向不耗配额,此处仅网页访客每次消耗 1 次。
+  // 按钮默认就是当前版本安装包的直链,点一下直接下载,不依赖任何接口。
+  // 接口可用时再升级成「最新版本」的附件;被限流(403)或断网就保持默认直链,
+  // 不会像以前那样退回发布页。发新版时记得改上面 href 里的版本号。
   fetch("https://api.github.com/repos/JinmyYang/MyToDo/releases/latest")
-    .then(function (r) { return r.json(); })
+    .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (data) {
-      var asset = (data.assets || []).find(function (a) { return a.name.indexOf("-Setup-") !== -1 && a.name.endsWith(".exe"); });
+      if (!data || !data.assets) return;
+      var asset = data.assets.find(function (a) {
+        return a.name.indexOf("-Setup-") !== -1 && a.name.endsWith(".exe");
+      });
       if (asset) document.getElementById("downloadBtn").href = asset.browser_download_url;
     })
-    .catch(function () { /* API 不通或限流时保留发布页链接 */ });
+    .catch(function () { /* 接口不通时保持默认直链 */ });
 </script>
 </body>
 </html>
