@@ -16,7 +16,7 @@
 一个能自定义背景颜色、透明度、字体等外观的简约风格 todo 软件：任务新建、完成、拖拽排序、两层分组（子任务）、图钉置顶、隐私模式、锁定窗口、历史记录都在一块半透明的桌面便签上完成，数据全部保存在本地。
 
 - **半透明悬浮**：无边框窗口透出壁纸，背景色、透明度、字体、字号都能调
-- **两层子任务**：鼠标停在任务上，行尾出现加号，一键新建子项；父项可折叠，点父项圆点整组完成
+- **两层子任务**：鼠标停在任务上，行尾出现加号，一键新建子项；父项加粗、可折叠，点父项圆点整组完成（只支持两层，再深会挤成一团）
 - **长按拖拽**：长按任务进入拖拽，拖到别的位置即调整顺序或换分组
 - **图钉置顶**：需要一直看得见时钉在最上层，状态跨重启保持
 - **隐私模式**：点眼睛把任务文字换成圆点，录屏、共享屏幕时不泄露内容
@@ -35,20 +35,6 @@
 | <img src="docs/img/drag-sort.png" width="280"> | <img src="docs/img/locked.png" width="280"> |
 | **隐私模式：一键隐藏任务内容** | **历史任务：批量恢复或彻底删除** |
 | <img src="docs/img/privacy.png" width="280"> | <img src="docs/img/history.png" width="280"> |
-
-### 子任务（两层分组）
-
-一条任务下面可以挂一层子项，用来做「一级标题 + 二级事项」：
-
-- 鼠标移到任务上，行尾出现小加号 `+`，点一下就在这条任务下面新建子项
-- 想把已有任务挪进 / 挪出分组，长按拖到目标位置即可
-- 有子项的任务会加粗，右侧多出折叠箭头，点一下折叠或展开（状态会记住）
-- 点父项的圆点 = 整组完成；已完成栏里每条任务各占一行，子项标出「↳ 上级任务」
-- 恢复父项 = 整组回来；恢复子项会把它的父项一起带回来（否则子项会变成顶层新任务），
-  同组其他子项仍留在已完成栏里
-- 历史任务窗口按时间平铺，专门有一列「上级任务」标出子项属于哪一组
-
-只支持两层：再深的层级在这么窄的便签里会挤成一团。
 
 ## 安装
 
@@ -71,7 +57,7 @@ python main.py
 1. [下载 Windows 版](https://github.com/JinmyYang/MyToDo/releases/latest) 的 `MyToDo-Setup-v*.exe` 安装包
 2. 双击安装包按向导安装（仅当前用户，不需要管理员权限）
 3. 从开始菜单或桌面快捷方式启动，任务数据保存在 `%APPDATA%\MyToDo`
-4. 软件内「设置 → 检查更新」可一键更新；卸载走「设置 → 应用」，卸载时可选是否删除数据
+4. 软件内「设置 → 检查更新」可一键更新；卸载走 Windows「设置 → 应用」或安装目录下的 `unins000.exe`，卸载时可选是否删除数据
 
 ## 测试
 
@@ -91,14 +77,14 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/test_gui_smoke.py -v
 ## 技术栈
 
 - **Python 3.13** + **PySide6 6.11**(Qt for Python)
-- 数据持久化:JSON(`%APPDATA%\MyToDo\tasks.json`)
-- 安装器:Inno Setup 6(`mytodo.iss`)
+- 数据持久化:JSON(`tasks.json` / `settings.json`,位于 `%APPDATA%\MyToDo`)
+- 打包:PyInstaller(`mytodo.spec`)→ 安装器:Inno Setup 6(`mytodo.iss`)
 - 测试:pytest
 
 ## 目录结构
 
 ```
-project0711/
+MyToDo/
 ├── main.py                  # 入口
 ├── requirements.txt
 ├── assets/
@@ -106,6 +92,8 @@ project0711/
 ├── installer/
 │   └── ChineseSimplified.isl # 安装向导简体中文语言包
 ├── mytodo.iss               # Inno Setup 安装脚本
+├── mytodo.spec              # PyInstaller 打包配置
+├── version_info.txt         # exe 版本信息(右键属性可见)
 ├── docs/                    # 官网(GitHub Pages)
 ├── sticky_tasks/
 │   ├── app_paths.py         # 数据目录、旧数据迁移
