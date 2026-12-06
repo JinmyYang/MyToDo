@@ -57,3 +57,15 @@ def test_missing_key_in_en_falls_back_to_zh():
         assert t("main.menu_quit") == "退出"
     finally:
         i18n._TRANSLATIONS["en"]["main.menu_quit"] = "Quit"
+
+
+def test_translation_keys_are_in_sync():
+    """中英两份表键位必须一致。
+
+    t() 在英文表缺 key 时会静默回退中文,没有这条约束就发现不了漏翻。
+    """
+    zh = set(i18n._TRANSLATIONS["zh"])
+    en = set(i18n._TRANSLATIONS["en"])
+    assert zh == en, (
+        f"missing in en: {sorted(zh - en)}; missing in zh: {sorted(en - zh)}"
+    )

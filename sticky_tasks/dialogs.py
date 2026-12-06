@@ -58,3 +58,19 @@ def question(parent, title, text, default=QMessageBox.No):
     box.setDefaultButton(default)
     box.exec()
     return box.standardButton(box.clickedButton())
+
+
+def choice(parent, title, text, accept_text, reject_text) -> bool:
+    """两个带明确文字的按钮,返回是否点了"接受"那个。
+
+    标准 Yes/No 会被翻成"是/否",对"仍要启动/退出"这种选择不够清楚。
+    """
+    box = message_box(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle(title)
+    box.setText(text)
+    accept = box.addButton(accept_text, QMessageBox.AcceptRole)
+    reject = box.addButton(reject_text, QMessageBox.RejectRole)
+    box.setDefaultButton(reject)
+    box.exec()
+    return box.clickedButton() is accept
