@@ -689,11 +689,12 @@ class MainWindow(QWidget):
         self._empty_hint.setVisible(not self._active_items)
 
     def load_tasks(self):
-        # 清理上次退出时残留的空任务(新建后未输入即退出所致);
-        # 带子项的空任务可能是没写名字的分组,不能连带子项一起清掉
+        # 清理上次退出时残留的空任务(新建后未输入即退出所致)。
+        # 只有「没有任何后代」时才永久删除:空任务要是挂着子项(哪怕是已完成、
+        # 已经进了历史的),permanent_delete 会把后代一起抹掉,历史就没了。
         empty_ids = [
             t.id for t in self.store.active_tasks()
-            if not t.text.strip() and not self.store.active_children(t.id)
+            if not t.text.strip() and not self.store.descendants(t.id)
         ]
         if empty_ids:
             self.store.permanent_delete(empty_ids)
@@ -983,11 +984,12 @@ class MainWindow(QWidget):
     def on_delete(self, task_id, permanent=False):
         task = self.store.get(task_id)
         # 从未有过内容的任务(如点 + 后未输入直接取消)不留历史记录;
-        # 但它要是已经带了子项,就不能顺手把整组永久删掉
+        # 但它要是还有后代(含已完成/已删除的子项),就不能永久删除——
+        # permanent_delete 会连后代一起抹掉,把历史里的子项也带走
         if (
             task is not None
             and task.text.strip() == ""
-            and not self.store.active_children(task_id)
+            and not self.store.descendants(task_id)
         ):
             permanent = True
         if permanent:

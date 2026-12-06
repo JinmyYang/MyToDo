@@ -1781,3 +1781,50 @@ def test_history_window_keeps_checks_after_refresh(app):
         app.processEvents()
 
         assert history._checked_ids() == [first.id]
+
+
+# ---- 回归:空名字父项不能连带历史子项被永久删除 ----
+
+def test_startup_cleanup_keeps_completed_child_of_empty_parent(app):
+    """空名字父项 + 已完成的子项:启动清理不能把子项一起永久删掉。
+
+    这种数据界面造不出来(空任务失焦即删),但手改或损坏的 tasks.json 可能有。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        parent = store.add("")
+        child = store.add("写周报", parent_id=parent.id)
+        store.complete(child.id)
+
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+
+        assert store.get(parent.id) is not None
+        assert store.get(child.id) is not None
+        assert store.get(child.id).completed is True
+        w.close()
+
+
+def test_deleting_empty_parent_keeps_child_in_history(app):
+    """手动删掉空名字父项时,子项进历史,不能被永久抹掉。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+
+        # 窗口起来之后再造这种数据,避开启动清理
+        parent = store.add("")
+        child = store.add("写周报", parent_id=parent.id)
+        store.complete(child.id)
+
+        w.on_delete(parent.id)
+        app.processEvents()
+
+        assert store.get(child.id) is not None
+        assert store.get(child.id).deleted is True
+        assert store.get(parent.id).deleted is True
+        w.close()
