@@ -122,6 +122,27 @@ class _NoWheelSlider(QSlider):
         event.ignore()
 
 
+class _CheckWorker(QThread):
+    """后台查最新版本:网络慢时不能把设置窗口卡住(超时最长十几秒)。"""
+
+    found = Signal(object)   # 有新版本,携带 info 字典
+    up_to_date = Signal()
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            info = updater.check_for_update(APP_VERSION)
+        except updater.UpdateError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:  # 兜底:不让线程静默死亡
+            self.failed.emit(str(exc))
+        else:
+            if info is None:
+                self.up_to_date.emit()
+            else:
+                self.found.emit(info)
+
+
 class _DownloadWorker(QThread):
     """后台线程下载新版本安装程序,进度/结果通过信号回传主线程。"""
 
@@ -170,11 +191,14 @@ class SettingsWindow(QWidget):
         # 这里再确保窗口自身始终与自己的 settings 一致)
         set_language(settings.language)
         self.setWindowTitle(t("settings.title"))
-        self.setWindowFlags(Qt.Window | Qt.WindowCloseButtonHint)
+        # 独立窗口(不挂主窗口):挂父窗口会被系统当成"附属窗口",
+        # 永远压在便签上面,点主窗口也顶不到最前。
+        self.setWindowFlags(Qt.Tool | Qt.WindowCloseButtonHint)
         self.setStyleSheet(WINDOW_QSS)
         self.setFixedWidth(300)
 
         self._settings = settings
+        self._check_worker = None
         self._build_ui()
 
     def _build_ui(self):
@@ -320,11 +344,11 @@ class SettingsWindow(QWidget):
         version_label.setStyleSheet("color: #6f6f7a; font-size: 11px;")
         root.addWidget(version_label)
         update_row = QHBoxLayout()
-        update_btn = QPushButton(t("settings.check_update_btn"))
-        update_btn.setObjectName("actionBtn")
-        update_btn.setCursor(QCursor(Qt.PointingHandCursor))
-        update_btn.clicked.connect(self._check_update)
-        update_row.addWidget(update_btn)
+        self._update_btn = QPushButton(t("settings.check_update_btn"))
+        self._update_btn.setObjectName("actionBtn")
+        self._update_btn.setCursor(QCursor(Qt.PointingHandCursor))
+        self._update_btn.clicked.connect(self._check_update)
+        update_row.addWidget(self._update_btn)
         update_row.addStretch()
         root.addLayout(update_row)
 
@@ -371,10 +395,12 @@ class SettingsWindow(QWidget):
             return
 
         self._settings.language = lang
-        set_language(lang)
+        # 不在这里切全局语言:静态文案是启动时按语言构建的,先切会让
+        # footer、空列表提示这些动态文案立刻变英文,标题和提示却还是中文,
+        # 界面中英混排。统一等重启后生效。
         self.changed.emit()
 
-        # 第二段:用新语言提示,顺带预览新语言效果
+        # 第二段:提示重启(仍用当前语言,重启后才真正切换)
         box2 = dialogs.message_box(self)
         box2.setWindowTitle(APP_NAME)
         box2.setText(t("settings.lang_restart"))
@@ -384,18 +410,43 @@ class SettingsWindow(QWidget):
         if box2.clickedButton() is restart_btn:
             restart_app()
 
-    # ---- 检查更新 ----
+    # ---- 检查更新(后台线程:网络慢时不能把窗口卡住) ----
     def _check_update(self):
-        try:
-            info = updater.check_for_update(APP_VERSION)
-        except updater.UpdateError as exc:
-            dialogs.warning(self, APP_NAME, str(exc))
+        if self._check_worker is not None and self._check_worker.isRunning():
             return
-        if info is None:
-            dialogs.information(
-                self, APP_NAME, t("settings.up_to_date", version=APP_VERSION),
-            )
-            return
+        self._update_btn.setEnabled(False)
+        self._update_btn.setText(t("settings.checking_update"))
+        worker = _CheckWorker(self)
+        worker.found.connect(self._show_update_info)
+        worker.up_to_date.connect(self._on_update_up_to_date)
+        worker.failed.connect(self._on_update_check_failed)
+        worker.finished.connect(self._on_update_check_finished)
+        self._check_worker = worker
+        worker.start()
+
+    def _on_update_check_finished(self):
+        self._update_btn.setEnabled(True)
+        self._update_btn.setText(t("settings.check_update_btn"))
+
+    def wait_for_background_tasks(self):
+        """退出前等后台检查线程收尾。
+
+        QThread 在运行中被析构会直接 abort 整个进程,所以退出路径必须等它。
+        最多等一次网络超时(检查本身有几秒的超时上限)。
+        """
+        worker = self._check_worker
+        if worker is not None and worker.isRunning():
+            worker.wait()
+
+    def _on_update_up_to_date(self):
+        dialogs.information(
+            self, APP_NAME, t("settings.up_to_date", version=APP_VERSION),
+        )
+
+    def _on_update_check_failed(self, message):
+        dialogs.warning(self, APP_NAME, message)
+
+    def _show_update_info(self, info):
         box = dialogs.message_box(self)
         box.setWindowTitle(APP_NAME)
         box.setText(

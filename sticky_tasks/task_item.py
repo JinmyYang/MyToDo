@@ -186,12 +186,15 @@ class PlusButton(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self._available = True      # 这一行能不能加子项(子项行/锁定态不能)
         self._active = False        # 行被悬停时显形
+        self._hovered = False       # 鼠标停在加号本身上(换成高亮色)
         self._color = QColor("#8e9099")
+        self._accent_color = QColor("#5ea0ff")
         self.setToolTip(t("task.add_subtask"))
         self._sync_cursor()
 
     def set_theme(self, theme: Theme):
         self._color = theme.icon_color
+        self._accent_color = theme.accent_color
         self.update()
 
     def set_available(self, available):
@@ -222,14 +225,30 @@ class PlusButton(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        pen = QPen(self._color, 1.5)
+        cx, cy = self.width() / 2, self.height() / 2
+        if self._hovered:
+            # 悬停:垫一层淡色圆底并换成强调色,和圆点/箭头的反馈一致
+            acc = self._accent_color
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(acc.red(), acc.green(), acc.blue(), 46))
+            p.drawEllipse(QPointF(cx, cy), 6.4, 6.4)
+        pen = QPen(self._accent_color if self._hovered else self._color, 1.5)
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
-        cx, cy = self.width() / 2, self.height() / 2
         r = 3.6
         p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy))
         p.drawLine(QPointF(cx, cy - r), QPointF(cx, cy + r))
         p.end()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self._available:

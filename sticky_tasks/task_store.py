@@ -159,7 +159,8 @@ class TaskStore:
         entries = []
         for task in self.completed_tasks():
             parent = self.get(task.parent_id) if task.parent_id else None
-            parent_text = (parent.text or "(空任务)") if parent is not None else ""
+            # 只给原始文本:占位文案属于展示层,数据层不掺界面语言
+            parent_text = parent.text if parent is not None else ""
             with_parent = parent is not None and not self._is_active(parent)
             entries.append((task, parent_text, with_parent))
         return entries

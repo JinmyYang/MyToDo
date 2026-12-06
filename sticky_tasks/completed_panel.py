@@ -8,6 +8,7 @@ from PySide6.QtCore import Signal, Qt
 from PySide6.QtGui import QCursor, QFont
 
 from .app_settings import Theme
+from .i18n import t
 from .task_item import TEXT_MASK, wrap_for_label
 
 
@@ -170,7 +171,7 @@ class _CompletedRow(QFrame):
                 color: #ffffff;
             }
         """)
-        act_del = menu.addAction("\u5220\u9664")
+        act_del = menu.addAction(t("task.delete"))
         if menu.exec(event.globalPos()) is act_del:
             self.delete_requested.emit(self._task_id)
 
@@ -243,7 +244,7 @@ class CompletedPanel(QWidget):
     def _display_text(self, text):
         if self._text_hidden and text:
             return TEXT_MASK      # 掩码不需要断行点,保持原样
-        return wrap_for_label(text if text else "(空任务)")
+        return wrap_for_label(text if text else t("task.empty"))
 
     def _hint_text(self, row):
         """行尾说明:子项标出它属于哪一组。"""
@@ -330,7 +331,10 @@ class CompletedPanel(QWidget):
         btn.setFixedSize(22, 22)
         btn.setCursor(QCursor(Qt.PointingHandCursor))
         btn.setFocusPolicy(Qt.NoFocus)
-        btn.setToolTip("连同上级一起恢复" if with_parent else "恢复到任务列表")
+        btn.setToolTip(
+            t("completed.restore_with_parent_hint") if with_parent
+            else t("completed.restore_hint")
+        )
         btn.clicked.connect(lambda checked=False, tid=task.id: self.restored.emit(tid))
         h.addWidget(btn)
         row.delete_requested.connect(self.deleted)

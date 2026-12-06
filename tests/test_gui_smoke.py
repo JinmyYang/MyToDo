@@ -1581,3 +1581,149 @@ def test_row_height_refits_when_chevron_appears(app):
 
         needed = item.label.heightForWidth(item.label.width())
         assert item.label.height() >= needed
+
+
+# ---- 回归:独立窗口 / 加号悬停 / 面板让位 / 隐私模式 ----
+
+def test_floating_windows_are_not_owned_by_main_window(app):
+    """设置/历史窗口必须是不挂父窗口的独立窗口。
+
+    挂父窗口时系统会把它们当"附属窗口",永远压在便签上面,
+    三个窗口叠在一起时点主窗口也顶不到最前。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        w = MainWindow(store, settings_path=Path(d) / "settings.json")
+        w.show()
+        app.processEvents()
+        w.open_settings()
+        w.open_history()
+        app.processEvents()
+
+        for win in (w._settings_win, w._history_win):
+            assert win.parent() is None
+            assert win.windowFlags() & Qt.Tool
+            assert win.isVisible()
+
+        w.close()
+        app.processEvents()
+        assert not w._settings_win.isVisible()
+        assert not w._history_win.isVisible()
+
+
+def test_floating_window_sits_beside_the_note(app):
+    """独立窗口默认摆在便签右侧,不压住便签。"""
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        w = MainWindow(store, settings_path=Path(d) / "settings.json")
+        w.move(40, 60)
+        w.show()
+        app.processEvents()
+        w.open_settings()
+        app.processEvents()
+
+        assert w._settings_win.x() >= w.frameGeometry().right()
+
+
+def test_plus_button_highlights_on_hover(app):
+    """行尾加号悬停时要换成强调色,不能一直灰着。"""
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        task = store.add("任务")
+        w = MainWindow(store, settings_path=Path(d) / "settings.json")
+        w.show()
+        app.processEvents()
+        plus = w._active_items[task.id].plus
+        plus.set_active(True)
+        normal = plus.grab().toImage()
+
+        plus.enterEvent(QEnterEvent(QPointF(8, 8), QPointF(8, 8), QPointF(8, 8)))
+        assert plus._hovered is True
+        assert plus.grab().toImage() != normal
+
+        plus.leaveEvent(QEvent(QEvent.Leave))
+        assert plus._hovered is False
+        assert plus.grab().toImage() == normal
+
+
+def test_dragging_window_clears_panel_lift(app):
+    """展开面板时自动上移过,用户再拖窗口后补偿量必须作废。
+
+    否则退出时存的位置会比实际低一截,下次启动窗口往下跳。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        task = store.add("做完的")
+        store.complete(task.id)
+        w = MainWindow(store, settings_path=root / "settings.json")
+        screen = QApplication.primaryScreen().availableGeometry()
+        w.resize(320, 320)
+        w.move(screen.left() + 40, screen.bottom() - 320 + 1)
+        w.show()
+        app.processEvents()
+        w.toggle_completed()
+        app.processEvents()
+        assert w._panel_lift > 0
+
+        # 模拟按住标题栏拖动
+        w._drag_pos = QPoint(10, 10)
+        w.mouseMoveEvent(QMouseEvent(
+            QEvent.MouseMove,
+            QPointF(10, 10),
+            QPointF(60, 160),
+            Qt.NoButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        ))
+        app.processEvents()
+        assert w._panel_lift == 0
+
+        real_y = w.y()
+        w._snapshot_geometry()
+        assert w.settings.window_y == real_y
+
+
+def test_privacy_mode_refits_expanded_panel(app):
+    """眼睛切到隐藏后,已完成面板要按掩码高度重算,不能空出一大截。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        task = store.add("很长的任务" * 20)
+        store.complete(task.id)
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.resize(320, 460)
+        w.show()
+        app.processEvents()
+        w.toggle_completed()
+        app.processEvents()
+        tall = w.completed_panel.height()
+
+        w.set_text_hidden(True)
+        app.processEvents()
+        assert w.completed_panel.height() < tall
+        assert w.completed_panel.height() == w.completed_panel.content_height()
+
+        w.set_text_hidden(False)
+        app.processEvents()
+        assert w.completed_panel.height() == tall
+
+
+def test_history_window_follows_interface_language(app):
+    """英文界面下历史窗口不能还是中文。"""
+    from sticky_tasks.history_window import HistoryWindow
+    from sticky_tasks.i18n import set_language
+
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        task = store.add("任务")
+        store.complete(task.id)
+        set_language("en")
+        try:
+            win = HistoryWindow(store)
+            assert win.windowTitle() == "History"
+            assert win.tree.headerItem().text(0) == "Task"
+            assert win.select_all_btn.text() == "Select all"
+            assert win.count_label.text() == "Items: 1"
+        finally:
+            set_language("zh")

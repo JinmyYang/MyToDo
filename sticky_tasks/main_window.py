@@ -42,6 +42,21 @@ from .app_settings import AppSettings, Theme
 from .settings_dialog import SettingsWindow
 from .history_window import HistoryWindow
 
+
+def _set_native_topmost(widget, pinned: bool) -> bool:
+    """Windows 原生改 z-order(不重建窗口、不闪烁)。不可用时返回 False。"""
+    if _user32 is None or not widget.isVisible():
+        return False
+    HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
+    return bool(_user32.SetWindowPos(
+        int(widget.winId()),
+        HWND_TOPMOST if pinned else HWND_NOTOPMOST,
+        0, 0, 0, 0,
+        SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+    ))
+
+
 def build_qss(t: Theme) -> str:
     """根据主题动态生成 QSS。"""
     bg = t.bg_color
@@ -1162,24 +1177,31 @@ class MainWindow(QWidget):
             win.show()
             win.raise_()
             win.activateWindow()
+            self._sync_floating_topmost()
             return
-        win = SettingsWindow(self.settings, parent=self)
+        # 不挂父窗口:挂父窗口会被系统当成"附属窗口",永远压在便签上面,
+        # 点主窗口也顶不到最前(见 issue:三窗口叠放时主窗口无法置顶)。
+        win = SettingsWindow(self.settings)
         win.changed.connect(self._on_settings_changed)
         win.history_requested.connect(self.open_history)
         self._settings_win = win
+        self._place_floating(win)
         win.show()
+        self._sync_floating_topmost()
 
     def open_history(self):
         win = getattr(self, "_history_win", None)
         if win is None:
-            win = HistoryWindow(self.store, parent=self)
+            win = HistoryWindow(self.store)
             win.changed.connect(self._reload_task_views)
             self._history_win = win
+            self._place_floating(win)
         win.refresh()
         win.set_text_hidden(self._text_hidden)
         win.show()
         win.raise_()
         win.activateWindow()
+        self._sync_floating_topmost()
 
     def _reload_task_views(self):
         for item in self._active_items.values():
@@ -1224,6 +1246,10 @@ class MainWindow(QWidget):
         菜单"退出"走 QApplication.quit(),不触发 closeEvent,
         若只依赖 closeEvent,窗口位置/大小会丢失。
         """
+        # 后台线程(检查更新)还在跑的话要先等它,否则进程退出时会 abort
+        win = getattr(self, "_settings_win", None)
+        if win is not None:
+            win.wait_for_background_tasks()
         self._snapshot_geometry()
         self._settings_dirty = True
         self._flush_settings_save()
@@ -1286,16 +1312,36 @@ class MainWindow(QWidget):
     # ---- 图钉置顶 ----
     def _apply_topmost_native(self, pinned):
         """Windows 原生改 z-order(不重建窗口、不闪烁)。不可用时返回 False。"""
-        if _user32 is None or not self.isVisible():
-            return False
-        HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
-        SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
-        return bool(_user32.SetWindowPos(
-            int(self.winId()),
-            HWND_TOPMOST if pinned else HWND_NOTOPMOST,
-            0, 0, 0, 0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
-        ))
+        return _set_native_topmost(self, pinned)
+
+    def _sync_floating_topmost(self):
+        """设置/历史窗口不挂主窗口,置顶态得手动同步,否则会被便签盖住。"""
+        for win in (
+            getattr(self, "_settings_win", None),
+            getattr(self, "_history_win", None),
+        ):
+            if win is not None and win.isVisible():
+                _set_native_topmost(win, self._always_on_top)
+
+    def _place_floating(self, win):
+        """把独立窗口摆在便签旁边:右侧优先,放不下改左侧,再夹进屏幕。"""
+        screen = (
+            QApplication.screenAt(self.frameGeometry().center())
+            or QApplication.primaryScreen()
+        )
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        hint = win.sizeHint()
+        w = max(win.width(), hint.width())
+        h = max(win.height(), hint.height())
+        gap = 12
+        x = self.frameGeometry().right() + gap
+        if x + w > area.right():
+            x = self.frameGeometry().left() - gap - w
+        x = min(max(x, area.left()), area.right() - w + 1)
+        y = min(max(self.y(), area.top()), area.bottom() - h + 1)
+        win.move(x, y)
 
     def showEvent(self, event):
         """每次窗口(重)显示后按当前置顶设置校正层级。
@@ -1325,6 +1371,8 @@ class MainWindow(QWidget):
             self.setGeometry(geo)
             if was_visible:
                 self.show()
+        # 独立窗口跟着一起置顶/取消置顶
+        self._sync_floating_topmost()
         self._settings_dirty = True
         self._settings_save_timer.start()
 
@@ -1336,6 +1384,8 @@ class MainWindow(QWidget):
         for item in self._active_items.values():
             item.set_text_hidden(hidden)
         self.completed_panel.set_text_hidden(hidden)
+        # 掩码替换掉了长文本,面板高度得跟着重算,否则会空出一截
+        self._sync_expanded_panel_height()
         win = getattr(self, "_history_win", None)
         if win is not None:
             win.set_text_hidden(hidden)
@@ -1405,6 +1455,8 @@ class MainWindow(QWidget):
         return Qt.ArrowCursor
 
     def _do_resize(self, global_pos):
+        # 用户手动改过窗口,之前为展开面板自动让出的位移就失效了
+        self._panel_lift = 0
         g = self._resize_start_geo
         dx = global_pos.x() - self._resize_origin.x()
         dy = global_pos.y() - self._resize_origin.y()
@@ -1457,6 +1509,8 @@ class MainWindow(QWidget):
             event.accept()
             return
         if self._drag_pos is not None and (event.buttons() & Qt.LeftButton):
+            # 用户自己拖过窗口后,之前为展开面板自动上移的量就失效了
+            self._panel_lift = 0
             self.move(event.globalPosition().toPoint() - self._drag_pos)
             event.accept()
             return
