@@ -20,3 +20,14 @@ Thumbs.db
 build/
 dist/
 release/
+
+# 依赖/测试产生的临时目录(受管环境会把 TMP 指到工作区)
+.pytest_pkgs/
+.pytest_py39/
+.testtmp/
+pytest-of-*/
+pip-unpack-*/
+tmp*/
+
+# %APPDATA% 不可写时程序退回到的数据目录(见 app_paths.resolve_data_dir)
+data/

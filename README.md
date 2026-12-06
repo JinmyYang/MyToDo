@@ -46,6 +46,13 @@ python main.py
 3. 从开始菜单或桌面快捷方式启动，任务数据保存在 `%APPDATA%\MyToDo`
 4. 软件内「设置 → 检查更新」可一键更新；卸载走「设置 → 应用」，卸载时可选是否删除数据
 
+### 托盘与开机自启
+
+- 启动即显示主窗口；同时常驻托盘图标（在任务栏右侧的 `^` 里）：左键切换显示/隐藏，右键有设置与退出。窗口没有任务栏按钮。
+- 窗口藏起来之后，再次双击开始菜单或桌面快捷方式也能把它叫回来。
+- 想让启动只留托盘、不弹窗口，加 `--tray` 参数启动即可。
+- 「设置 → 开机自启」让程序随 Windows 启动，源码运行与安装版都可用；源码态写入的是 `pythonw.exe` + `main.py`，不会弹控制台窗口。
+
 ## 测试
 
 ```bash
@@ -84,6 +91,9 @@ project0711/
 │   ├── task_store.py        # 数据层(Task / TaskStore)
 │   ├── json_io.py           # 原子文件写入
 │   ├── app_settings.py      # 外观设置模型与主题派生
+│   ├── auto_start.py        # 开机自启(HKCU Run 项)
+│   ├── tray.py              # 系统托盘图标与菜单
+│   ├── single_instance.py   # 单实例锁 + 唤醒通道
 │   ├── updater.py           # 检查更新(GitHub Releases API)
 │   ├── task_item.py         # 任务项 widget(圆点 + 可编辑文本)
 │   ├── completed_panel.py   # 已完成面板
@@ -94,6 +104,7 @@ project0711/
     ├── test_app_settings.py # 外观设置测试
     ├── test_task_store.py   # 数据层单测
     ├── test_updater.py      # 检查更新测试
+    ├── test_auto_start.py   # 开机自启测试
     └── test_gui_smoke.py    # GUI 冒烟测试
 ```
 

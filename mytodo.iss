@@ -49,7 +49,7 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\MyToDo.exe"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\MyToDo.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\MyToDo.exe"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MyToDo.exe"; Parameters: "--show"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 
 [CustomMessages]
 DeleteUserDataPrompt=是否同时删除用户数据（任务与设置）？数据位于 %APPDATA%\MyToDo。
