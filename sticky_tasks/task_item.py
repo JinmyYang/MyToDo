@@ -225,16 +225,11 @@ class PlusButton(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        cx, cy = self.width() / 2, self.height() / 2
-        if self._hovered:
-            # 悬停:垫一层淡色圆底并换成强调色,和圆点/箭头的反馈一致
-            acc = self._accent_color
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(acc.red(), acc.green(), acc.blue(), 46))
-            p.drawEllipse(QPointF(cx, cy), 6.4, 6.4)
+        # 悬停只把笔画换成强调色(和"新建任务"那个加号一样轻微),不铺底色
         pen = QPen(self._accent_color if self._hovered else self._color, 1.5)
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
+        cx, cy = self.width() / 2, self.height() / 2
         r = 3.6
         p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy))
         p.drawLine(QPointF(cx, cy - r), QPointF(cx, cy + r))

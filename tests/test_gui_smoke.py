@@ -1727,3 +1727,57 @@ def test_history_window_follows_interface_language(app):
             assert win.count_label.text() == "Items: 1"
         finally:
             set_language("zh")
+
+
+def test_history_window_syncs_when_task_completed_or_deleted(app):
+    """历史窗口开着时,主窗口里完成/删除的任务要立刻出现在里面。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        done = store.add("要完成的")
+        gone = store.add("要删除的")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+        w.open_history()
+        app.processEvents()
+        history = w._history_win
+        assert history.tree.topLevelItemCount() == 0
+
+        w.on_complete(done.id)
+        app.processEvents()
+        texts = [
+            history.tree.topLevelItem(i).text(0)
+            for i in range(history.tree.topLevelItemCount())
+        ]
+        assert texts == ["要完成的"]
+
+        w.on_delete(gone.id)
+        app.processEvents()
+        texts = {
+            history.tree.topLevelItem(i).text(0)
+            for i in range(history.tree.topLevelItemCount())
+        }
+        assert texts == {"要完成的", "要删除的"}
+
+
+def test_history_window_keeps_checks_after_refresh(app):
+    """主窗口完成任务触发历史刷新时,不能把已勾选的项清掉。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        first = store.add("先完成的")
+        second = store.add("后完成的")
+        store.complete(first.id)
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w.show()
+        app.processEvents()
+        w.open_history()
+        app.processEvents()
+        history = w._history_win
+        history.tree.topLevelItem(0).setCheckState(0, Qt.Checked)
+
+        w.on_complete(second.id)
+        app.processEvents()
+
+        assert history._checked_ids() == [first.id]

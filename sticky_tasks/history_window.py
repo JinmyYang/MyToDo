@@ -119,6 +119,8 @@ class HistoryWindow(QWidget):
         root.addLayout(actions)
 
     def refresh(self):
+        # 保留已勾选项:主窗口那边完成任务时也会刷新,别把用户选到一半的勾去掉
+        checked = set(self._checked_ids())
         self.tree.blockSignals(True)
         self.tree.clear()
         tasks = self.store.history_tasks()
@@ -139,7 +141,9 @@ class HistoryWindow(QWidget):
             ])
             item.setData(0, Qt.UserRole, task.id)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(0, Qt.Unchecked)
+            item.setCheckState(
+                0, Qt.Checked if task.id in checked else Qt.Unchecked,
+            )
             self.tree.addTopLevelItem(item)
         self.tree.blockSignals(False)
         self.count_label.setText(t("history.count", n=len(tasks)))

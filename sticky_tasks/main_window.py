@@ -804,6 +804,7 @@ class MainWindow(QWidget):
         self.completed_panel.set_tasks(self.store.completed_entries())
         self._sync_expanded_panel_height()
         self._update_footer()
+        self._refresh_history_window()
 
     def on_restore(self, task_id):
         self.store.restore(task_id)
@@ -811,6 +812,7 @@ class MainWindow(QWidget):
         self._sync_expanded_panel_height()
         self._sync_tree()
         self._update_footer()
+        self._refresh_history_window()
 
     def on_text_changed(self, task_id, text):
         self.store.update_text(task_id, text)
@@ -999,6 +1001,7 @@ class MainWindow(QWidget):
         self.completed_panel.set_tasks(self.store.completed_entries())
         self._sync_expanded_panel_height()
         self._update_footer()
+        self._refresh_history_window()
 
     # ---- 已完成面板展开/折叠(向下扩展窗口高度,不挤压任务列表)----
     def toggle_completed(self):
@@ -1202,6 +1205,12 @@ class MainWindow(QWidget):
         win.raise_()
         win.activateWindow()
         self._sync_floating_topmost()
+
+    def _refresh_history_window(self):
+        """历史窗口开着时立刻同步:主窗口里完成/删除的任务要马上出现在历史里。"""
+        win = getattr(self, "_history_win", None)
+        if win is not None and win.isVisible():
+            win.refresh()
 
     def _reload_task_views(self):
         for item in self._active_items.values():
