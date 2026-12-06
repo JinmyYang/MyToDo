@@ -106,6 +106,21 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/test_gui_smoke.py -v
 - **不过度工程**: 优先简单可读的实现;这是自用小工具,不引入非必要依赖。
 - **验证再报告**: 说"完成"前实际运行过测试;失败就如实说明,不粉饰。
 
+## 发版清单
+
+改版本号时这几处必须同步(`tests/test_docs.py` 会检查前两处,漏了跑测试就报错):
+
+1. `sticky_tasks/__init__.py` — `APP_VERSION`(唯一源头)
+2. `docs/index.html` — 下载按钮的 `href`,格式固定为
+   `https://github.com/JinmyYang/MyToDo/releases/download/v{版本号}/MyToDo-Setup-v{版本号}.exe`
+   页面靠 JS 查最新版,接口被限流(403)时就退回这个写死的链接;忘了改会让用户下到旧版本。
+3. `mytodo.iss` — `#define MyAppVersion`
+4. `version_info.txt` — `filevers` / `prodvers` / `FileVersion` / `ProductVersion`
+
+打包发布:`python -m PyInstaller mytodo.spec` → `ISCC.exe mytodo.iss`(产物在 `release/`)
+→ GitHub Release,tag 用 `v{版本号}`,附件名必须是 `MyToDo-Setup-v{版本号}.exe`
+(官网直链和应用内自动更新都按这个名字拼地址,改名会让两者同时失效)。
+
 ## 环境备注
 
 - 操作系统: Windows 11,Shell 为 Git Bash(POSIX 语法)。
