@@ -9,7 +9,7 @@ import sys
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame,
-    QColorDialog, QComboBox, QSlider, QSpinBox, QCompleter,
+    QCheckBox, QColorDialog, QComboBox, QSlider, QSpinBox, QCompleter,
     QAbstractSpinBox, QLineEdit, QMessageBox, QProgressDialog,
     QApplication,
 )
@@ -19,6 +19,7 @@ from PySide6.QtGui import QColor, QCursor, QFontDatabase, QDesktopServices
 
 from . import APP_NAME, APP_VERSION
 from . import app_paths
+from . import auto_start
 from . import dialogs
 from . import updater
 from .app_settings import AppSettings, MIN_BG_OPACITY
@@ -87,6 +88,21 @@ QComboBox QAbstractItemView {
     border: 1px solid rgba(255,255,255,20);
     color: #e0e0e8;
     selection-background-color: #3d6599;
+}
+QCheckBox {
+    color: #c8c8d2;
+    font-size: 12px;
+}
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid rgba(255,255,255,40);
+    border-radius: 3px;
+    background: rgba(255,255,255,8);
+}
+QCheckBox::indicator:checked {
+    background: #5ea0ff;
+    border-color: #5ea0ff;
 }
 """
 
@@ -325,6 +341,21 @@ class SettingsWindow(QWidget):
         lang_row.addStretch()
         root.addLayout(lang_row)
 
+        # ---- 开机自启(仅安装版可用) ----
+        auto_row = QHBoxLayout()
+        auto_row.addWidget(self._row_label(t("settings.auto_start")))
+        auto_row.addStretch()
+        self._auto_check = QCheckBox()
+        self._auto_check.setChecked(auto_start.is_enabled())
+        self._auto_check.setEnabled(auto_start.supported())
+        if not auto_start.supported():
+            self._auto_check.setToolTip(
+                t("settings.auto_start_unavailable"),
+            )
+        self._auto_check.toggled.connect(self._on_auto_start_toggled)
+        auto_row.addWidget(self._auto_check)
+        root.addLayout(auto_row)
+
         root.addWidget(self._separator())
 
         # ---- 查看历史任务(右对齐) ----
@@ -409,6 +440,17 @@ class SettingsWindow(QWidget):
         box2.exec()
         if box2.clickedButton() is restart_btn:
             restart_app()
+
+# ---- 开机自启 ----
+    def _on_auto_start_toggled(self, checked):
+        if auto_start.set_enabled(checked):
+            self.changed.emit()
+            return
+        # 写注册表失败:还原勾选,不给用户"已开启"的假象
+        self._auto_check.blockSignals(True)
+        self._auto_check.setChecked(not checked)
+        self._auto_check.blockSignals(False)
+        dialogs.warning(self, APP_NAME, t("settings.auto_start_failed"))
 
     # ---- 检查更新(后台线程:网络慢时不能把窗口卡住) ----
     def _check_update(self):

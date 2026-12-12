@@ -19,6 +19,15 @@ if sys.platform == "win32":
 else:
     _user32 = None
 
+# 摘掉任务栏按钮用的扩展样式位与 SetWindowPos 标志
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+SWP_NOSIZE = 0x1
+SWP_NOMOVE = 0x2
+SWP_NOZORDER = 0x4
+SWP_NOACTIVATE = 0x10
+SWP_FRAMECHANGED = 0x20
+
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QScrollArea, QFrame,
     QApplication, QMenu, QGraphicsOpacityEffect, QAbstractButton,
@@ -421,6 +430,10 @@ class MainWindow(QWidget):
         self._drag_pos = None
         self._active_items = {}  # task_id -> TaskItem
         self._locked = False
+        self.tray = None                # TrayManager 实例,由 main.py 注入
+        self._can_hide_to_tray = False  # 托盘可用 → 关闭即隐藏(而不是退出)
+        self._taskbar_hidden = False    # 任务栏按钮是否已摘除
+        self._quitting = False          # 只有 request_quit() 置 True
         self._always_on_top = self.settings.always_on_top  # 置顶态,showEvent 里原生应用
         self._text_hidden = False  # 隐私模式(不持久化,启动默认显示)
         self._completed_expanded = False
@@ -1405,10 +1418,17 @@ class MainWindow(QWidget):
         self.set_text_hidden(not self._text_hidden)
 
     def show_header_menu(self, global_pos):
-        """上方栏右键菜单:退出/最小化(锁定态不弹,见 HeaderBar)。"""
+        """上方栏右键菜单(锁定态不弹,见 HeaderBar)。
+
+        任务栏按钮摘掉后 showMinimized 会让窗口再也找不回来,
+        改为隐藏到托盘。
+        """
         menu = QMenu(self)
-        menu.addAction(t("main.menu_quit"), QApplication.quit)
-        menu.addAction(t("main.menu_minimize"), self.showMinimized)
+        menu.addAction(t("main.menu_quit"), self.request_quit)
+        if self._can_hide_to_tray:
+            menu.addAction(t("main.menu_hide_tray"), self.hide)
+        else:
+            menu.addAction(t("main.menu_minimize"), self.showMinimized)
         menu.exec(global_pos)
 
     # ---- 边缘 8 方向 resize ----
@@ -1487,19 +1507,76 @@ class MainWindow(QWidget):
             h = max(MIN_H, h + dy)
         self.setGeometry(x, y, w, h)
 
+    # ---- 托盘常驻 ----
+    def attach_tray(self, tray):
+        """由 main.py 在确认托盘可用后调用;必须早于首次 show()。"""
+        self.tray = tray
+        self._can_hide_to_tray = True
+        self._taskbar_hidden = self._apply_tool_window_exstyle()
+
+    def _apply_tool_window_exstyle(self) -> bool:
+        """摘掉任务栏按钮与 Alt+Tab 项。
+
+        不用 Qt.Tool:setWindowFlags 会重建原生窗口,与本文件
+        "置顶走原生 SetWindowPos、不碰 Qt 标志"的设计冲突。
+        任务栏按钮在 show() 时按当时的扩展样式创建,所以必须先改样式。
+        """
+        if _user32 is None:
+            return False
+        get_style = getattr(_user32, "GetWindowLongPtrW", _user32.GetWindowLongW)
+        set_style = getattr(_user32, "SetWindowLongPtrW", _user32.SetWindowLongW)
+        get_style.restype = ctypes.c_ssize_t
+        get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        set_style.restype = ctypes.c_ssize_t
+        set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+
+        hwnd = int(self.winId())  # 强制创建 HWND,但不会显示窗口
+        style = get_style(hwnd, GWL_EXSTYLE)
+        set_style(hwnd, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW)
+        # 让扩展样式立即生效:不移动、不改尺寸、不改 z-order
+        _user32.SetWindowPos(
+            hwnd, None, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+            | SWP_FRAMECHANGED,
+        )
+        return True
+
+    def wake(self):
+        """从托盘或第二个实例唤起窗口。"""
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def request_quit(self):
+        """唯一退出入口;不隐藏托盘图标会在 Windows 上留下幽灵图标。"""
+        self._quitting = True
+        if self.tray is not None:
+            self.tray.hide()
+        QApplication.quit()
+
     def closeEvent(self, event):
-        """主窗口关闭时同步关闭独立设置窗口并清理全局光标。"""
-        win = getattr(self, "_settings_win", None)
-        if win is not None:
-            win.close()
-        history_win = getattr(self, "_history_win", None)
-        if history_win is not None:
-            history_win.close()
+        """关闭即隐藏到托盘;只有 request_quit() 或托盘不可用时才真退出。"""
+        hiding = self._can_hide_to_tray and not self._quitting
+        for attr in ("_settings_win", "_history_win"):
+            win = getattr(self, attr, None)
+            if win is None:
+                continue
+            if hiding:
+                win.hide()
+            else:
+                win.close()
         self._snapshot_geometry()
         self._settings_dirty = True
         self._flush_settings_save()
+        # 不复位会把 resize 光标留在应用级,窗口隐藏后整个桌面光标都不对
         self._apply_edge_cursor(None)
+        if hiding:
+            event.ignore()
+            self.hide()
+            return
+        event.accept()
         super().closeEvent(event)
+        QApplication.quit()  # main.py 关了 quitOnLastWindowClosed
 
     # ---- 拖动窗口(点空白区域拖动) + 边缘 resize----
     def mousePressEvent(self, event):

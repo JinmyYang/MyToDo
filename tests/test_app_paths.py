@@ -45,3 +45,33 @@ def test_migrates_legacy_portable_data_once(monkeypatch, tmp_path):
     (target / "tasks.json").write_text("[2]", encoding="utf-8")
     data_dir()
     assert (target / "tasks.json").read_text(encoding="utf-8") == "[2]"
+
+
+def test_resolve_data_dir_honours_override(monkeypatch, tmp_path):
+    monkeypatch.setenv("MYTODO_DATA_DIR", str(tmp_path / "custom"))
+    assert app_paths.resolve_data_dir() == tmp_path / "custom"
+
+
+def test_resolve_data_dir_falls_back_when_primary_unwritable(monkeypatch, tmp_path):
+    """%APPDATA% 写不进去时退回程序目录,并把原有数据带过去。"""
+    primary = tmp_path / "appdata" / "MyToDo"
+    primary.mkdir(parents=True)
+    (primary / "tasks.json").write_text("[]", encoding="utf-8")
+    (primary / "settings.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(app_paths, "data_dir", lambda: primary)
+    monkeypatch.setattr(app_paths, "_writable", lambda target: False)
+    monkeypatch.setattr(app_paths, "software_dir", lambda: tmp_path / "prog")
+
+    resolved = app_paths.resolve_data_dir()
+    assert resolved == tmp_path / "prog" / "data"
+    assert (resolved / "tasks.json").read_text(encoding="utf-8") == "[]"
+    assert (resolved / "settings.json").exists()
+
+
+def test_resolve_data_dir_keeps_primary_when_writable(monkeypatch, tmp_path):
+    primary = tmp_path / "appdata" / "MyToDo"
+    primary.mkdir(parents=True)
+    monkeypatch.setattr(app_paths, "data_dir", lambda: primary)
+    monkeypatch.setattr(app_paths, "_writable", lambda target: True)
+    assert app_paths.resolve_data_dir() == primary

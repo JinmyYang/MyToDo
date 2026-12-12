@@ -24,6 +24,7 @@ def restart_app():
         # 源码运行:python main.py
         cmd = [sys.executable, str(Path(sys.argv[0]).resolve())]
     cmd.append("--restarting")
+    cmd.append("--show")  # 主窗口默认不显示,重启后要让用户看得到
     kwargs = {}
     if sys.platform == "win32":
         # 脱离控制台,不弹黑窗

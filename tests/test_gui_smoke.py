@@ -1102,6 +1102,85 @@ def test_locked_header_right_click_is_ignored(app, monkeypatch):
     assert "shown" not in captured
 
 
+# ---- 托盘常驻 / 单实例唤醒 ----
+def test_close_hides_when_tray_present_and_resets_cursor(app):
+    """托盘可用时关闭=隐藏,且必须复位应用级 override 光标。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        w._can_hide_to_tray = True  # 模拟 main.py 已装上托盘
+        w.show()
+        app.processEvents()
+        w._apply_edge_cursor("left")
+        assert QApplication.overrideCursor() is not None
+
+        w.close()
+        app.processEvents()
+
+        assert w.isVisible() is False
+        # 不复位会锁死整个桌面的鼠标指针
+        assert QApplication.overrideCursor() is None
+        w._quitting = True  # 复位,避免影响后续用例
+
+
+def test_close_quits_when_no_tray(app):
+    """没有托盘时必须真的关掉窗口,不能留下不可达的隐藏进程。"""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        store = TaskStore(root / "tasks.json")
+        w = MainWindow(store, settings_path=root / "settings.json")
+        assert w._can_hide_to_tray is False
+        w.show()
+        app.processEvents()
+
+        w.close()
+        app.processEvents()
+
+        assert w.isVisible() is False
+
+
+def test_header_menu_hides_to_tray_when_taskbar_icon_removed(app, monkeypatch):
+    """任务栏按钮摘掉后,"最小化"必须换成"隐藏到托盘"。"""
+    from sticky_tasks import main_window as mw
+
+    captured = {}
+
+    class FakeMenu:
+        def __init__(self, parent=None):
+            self._texts = []
+
+        def addAction(self, text, slot=None):
+            self._texts.append(text)
+
+        def exec(self, *args):
+            captured["actions"] = list(self._texts)
+            return None
+
+    monkeypatch.setattr(mw, "QMenu", FakeMenu)
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(Path(d) / "tasks.json")
+        w = MainWindow(store, settings_path=Path(d) / "settings.json")
+        w._can_hide_to_tray = True
+        w.show_header_menu(QPoint(0, 0))
+    assert captured["actions"][-2:] == ["退出", "隐藏到托盘"]
+
+
+def test_instance_channel_wakes_existing_instance(app, tmp_path):
+    """第二个实例能通过本地套接字叫醒第一个实例。"""
+    from sticky_tasks.single_instance import InstanceChannel
+
+    first = InstanceChannel(tmp_path)
+    hits = []
+    first.show_requested.connect(lambda: hits.append(1))
+    first.host()
+
+    second = InstanceChannel(tmp_path)
+    assert second.notify_existing() is True
+    for _ in range(50):
+        app.processEvents()
+    assert hits == [1]
+
 # ---- 两层树:子项 / 折叠 / 级联完成 / 拖拽换组 ----
 
 def _tree_window(root):
