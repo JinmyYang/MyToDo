@@ -47,7 +47,7 @@ _TRANSLATIONS = {
         "common.restart_now": "立即重启",
         "common.later": "稍后",
         # ---- 主窗口 ----
-"app.running": (
+        "app.running": (
             "{name} 已在运行，但没能把它的窗口叫出来。\n\n"
             "可以在任务管理器结束 MyToDo/python 进程后重试，"
             "或者直接再启动一个实例（两个实例同时写任务文件可能丢数据）。"
@@ -141,7 +141,7 @@ _TRANSLATIONS = {
         "common.restart_now": "Restart now",
         "common.later": "Later",
         # ---- Main window ----
-"app.running": (
+        "app.running": (
             "{name} is already running but its window could not be brought up.\n\n"
             "End the MyToDo/python process in Task Manager and retry, or start "
             "another instance anyway (two instances writing tasks may lose data)."
