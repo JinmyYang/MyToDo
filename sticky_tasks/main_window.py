@@ -4,6 +4,29 @@ import math
 import sys
 from pathlib import Path
 
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QScrollArea, QFrame,
+    QApplication, QMenu, QGraphicsOpacityEffect, QAbstractButton,
+)
+from PySide6.QtCore import (
+    Qt, QEvent, QSize, QPointF, Signal, QRectF, QPropertyAnimation, QEasingCurve,
+    QTimer,
+)
+from PySide6.QtGui import (
+    QCursor, QPixmap, QPainter, QPainterPath, QColor, QIcon, QFont, QPen,
+    QShortcut, QKeySequence,
+)
+
+from . import APP_NAME
+from .i18n import t
+from .task_store import TaskStore
+from .task_item import TaskItem
+from .completed_panel import CompletedPanel
+from .app_paths import SETTINGS_FILE
+from .app_settings import AppSettings, Theme
+from .settings_dialog import SettingsWindow
+from .history_window import HistoryWindow
+
 if sys.platform == "win32":
     import ctypes
     _user32 = ctypes.WinDLL("user32")
@@ -27,29 +50,6 @@ SWP_NOMOVE = 0x2
 SWP_NOZORDER = 0x4
 SWP_NOACTIVATE = 0x10
 SWP_FRAMECHANGED = 0x20
-
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QScrollArea, QFrame,
-    QApplication, QMenu, QGraphicsOpacityEffect, QAbstractButton,
-)
-from PySide6.QtCore import (
-    Qt, QEvent, QSize, QPointF, Signal, QRectF, QPropertyAnimation, QEasingCurve,
-    QTimer,
-)
-from PySide6.QtGui import (
-    QCursor, QPixmap, QPainter, QPainterPath, QColor, QIcon, QFont, QPen,
-    QShortcut, QKeySequence,
-)
-
-from . import APP_NAME
-from .i18n import t
-from .task_store import TaskStore
-from .task_item import TaskItem
-from .completed_panel import CompletedPanel
-from .app_paths import SETTINGS_FILE
-from .app_settings import AppSettings, Theme
-from .settings_dialog import SettingsWindow
-from .history_window import HistoryWindow
 
 
 def _set_native_topmost(widget, pinned: bool) -> bool:
@@ -77,7 +77,6 @@ def build_qss(t: Theme) -> str:
     sbh = t.scrollbar_hover_color
     txt = t.text_color
     ico = t.icon_color
-    ico_h = t.icon_hover_color
     hl = t.highlight_color
     acc = t.accent_color
 
@@ -410,7 +409,7 @@ class HeaderBar(QFrame):
         self.lock_btn = LockButton(parent=self)
         self.lock_btn.setFixedSize(28, 28)
         self.lock_btn.setCursor(QCursor(Qt.PointingHandCursor))
-        self.lock_btn.toggled.connect(lambda l: window.set_locked(l))
+        self.lock_btn.toggled.connect(lambda locked: window.set_locked(locked))
         hl.addWidget(self.lock_btn)
 
     def contextMenuEvent(self, event):
@@ -706,13 +705,13 @@ class MainWindow(QWidget):
         # 只有「没有任何后代」时才永久删除:空任务要是挂着子项(哪怕是已完成、
         # 已经进了历史的),permanent_delete 会把后代一起抹掉,历史就没了。
         empty_ids = [
-            t.id for t in self.store.active_tasks()
-            if not t.text.strip() and not self.store.descendants(t.id)
+            task.id for task in self.store.active_tasks()
+            if not task.text.strip() and not self.store.descendants(task.id)
         ]
         if empty_ids:
             self.store.permanent_delete(empty_ids)
-        for t in self.store.ordered_active():
-            self._add_item_widget(t, focus=False, animate=False)
+        for task in self.store.ordered_active():
+            self._add_item_widget(task, focus=False, animate=False)
         self._sync_tree()
         self.completed_panel.set_tasks(self.store.completed_entries())
         self._update_footer()
@@ -1631,4 +1630,3 @@ class MainWindow(QWidget):
         # 鼠标真正离开窗口且不在缩放中时,复位 resize 光标
         if self._resize_dir is None:
             self._apply_edge_cursor(None)
-

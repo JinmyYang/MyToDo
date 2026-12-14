@@ -1,7 +1,6 @@
 """TaskStore 数据层单元测试。"""
 
 import json
-from pathlib import Path
 
 from sticky_tasks.task_store import TaskStore
 

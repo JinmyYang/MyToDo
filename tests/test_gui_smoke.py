@@ -174,7 +174,7 @@ def test_lock_hides_controls_and_unlock_restores(app):
         assert stack_left == w.width() - stack_right
         assert not w._inline_add_btn.isVisible()
         assert w.header.lock_btn.isVisible()
-        assert w.header.lock_btn._locked == True
+        assert w.header.lock_btn._locked
         assert not w.footer_btn.isVisible()
         assert not bar.isVisible()
         assert w.scroll.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOff
@@ -183,7 +183,7 @@ def test_lock_hides_controls_and_unlock_restores(app):
         app.processEvents()
         assert item.dot.isVisible()
         assert w.header.lock_btn.isVisible()
-        assert w.header.lock_btn._locked == False
+        assert not w.header.lock_btn._locked
         assert bar.isVisible()
         assert w.scroll.verticalScrollBarPolicy() == Qt.ScrollBarAsNeeded
 
@@ -1554,10 +1554,10 @@ def test_drag_persists_when_last_moves_do_not_change_order(app):
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         store = TaskStore(root / "tasks.json")
-        row_a = store.add("A")
+        store.add("A")
         row_b = store.add("B")
         row_c = store.add("C")
-        row_d = store.add("D")
+        store.add("D")
         w = MainWindow(store, settings_path=root / "settings.json")
         w.show()
         app.processEvents()
