@@ -5,10 +5,11 @@
 ;
 ; 仅当前用户安装(不弹 UAC),默认目录 %LOCALAPPDATA%\Programs\MyToDo;
 ; 用户数据在 %APPDATA%\MyToDo,安装/更新/卸载均不触碰。
+; 开机自启项由程序设置开关写入,卸载时清掉,避免残留无效启动项。
 ; 发新版时只改 MyAppVersion;AppId 是升级/卸载的注册表标识,永远不要改。
 
 #define MyAppName "MyToDo"
-#define MyAppVersion "1.2.1"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "JinmyYang"
 #define MyAppURL "https://jinmyyang.github.io/MyToDo/"
 
@@ -61,6 +62,11 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
 begin
+  if CurUninstallStep = usUninstall then
+  begin
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MyToDo');
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'MyToDo');
+  end;
   if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
   begin
     DataDir := ExpandConstant('{userappdata}\MyToDo');

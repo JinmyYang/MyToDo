@@ -25,6 +25,8 @@
 - **主题预设**：深空、暖夜、森林、海洋、薰衣草、素白六套，也能保存自己的预设
 - **中英双语**：设置里切换中文 / English，重启后生效
 - **一键更新**：设置内检查新版本，安装版可直接下载安装
+- **托盘常驻**：窗口不占任务栏，关闭后收进系统托盘，左键显示 / 隐藏、右键有设置与退出；再次启动会唤回已有窗口，不会双开
+- **开机自启**：设置里一键开关，随 Windows 启动；源码运行与安装版都可用
 
 | 主界面：两层子任务，右上角图钉 / 隐私 / 锁定 | 低透明度下能看到壁纸 |
 |:---:|:---:|
@@ -98,6 +100,7 @@ MyToDo/
 ├── sticky_tasks/
 │   ├── app_paths.py         # 数据目录、旧数据迁移
 │   ├── app_settings.py      # 外观设置模型与主题派生
+│   ├── auto_start.py        # 开机自启(HKCU Run 项)
 │   ├── task_store.py        # 数据层(Task / TaskStore,含两层父子关系)
 │   ├── json_io.py           # 原子文件写入
 │   ├── i18n.py              # 中英文案表
@@ -107,16 +110,20 @@ MyToDo/
 │   ├── history_window.py    # 历史任务批量管理窗口
 │   ├── settings_dialog.py   # 设置窗口
 │   ├── main_window.py       # 主窗口(半透明/无边框/拖动/缩放)
-│   ├── single_instance.py   # 单实例锁
+│   ├── single_instance.py   # 单实例锁 + 唤醒通道
+│   ├── tray.py              # 系统托盘图标与菜单
 │   ├── restart.py           # 切换语言后重启自身
 │   └── dialogs.py           # 统一样式中立的弹窗
 └── tests/
-    ├── test_app_settings.py # 外观设置测试
-    ├── test_app_paths.py    # 数据路径与迁移测试
-    ├── test_i18n.py         # 多语言测试
-    ├── test_task_store.py   # 数据层单测
-    ├── test_updater.py      # 检查更新测试
-    └── test_gui_smoke.py    # GUI 冒烟测试
+    ├── test_app_settings.py     # 外观设置测试
+    ├── test_app_paths.py        # 数据路径与迁移测试
+    ├── test_auto_start.py       # 开机自启测试
+    ├── test_docs.py             # 发版版本号一致性检查
+    ├── test_i18n.py             # 多语言测试
+    ├── test_single_instance.py  # 单实例与唤醒通道测试
+    ├── test_task_store.py       # 数据层单测
+    ├── test_updater.py          # 检查更新测试
+    └── test_gui_smoke.py        # GUI 冒烟测试
 ```
 
 ## 设计要点

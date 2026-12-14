@@ -28,3 +28,7 @@ def test_exe_version_info_matches_app_version():
     text = (ROOT / "version_info.txt").read_text(encoding="utf-8")
     major, minor, patch = (APP_VERSION.split(".") + ["0", "0", "0"])[:3]
     assert f"filevers=({major}, {minor}, {patch}, 0)" in text
+    assert f"prodvers=({major}, {minor}, {patch}, 0)" in text
+    full = f"{major}.{minor}.{patch}.0"
+    assert f'StringStruct("FileVersion", "{full}")' in text
+    assert f'StringStruct("ProductVersion", "{full}")' in text

@@ -341,7 +341,7 @@ class SettingsWindow(QWidget):
         lang_row.addStretch()
         root.addLayout(lang_row)
 
-        # ---- 开机自启(仅安装版可用) ----
+        # ---- 开机自启(Windows 可用) ----
         auto_row = QHBoxLayout()
         auto_row.addWidget(self._row_label(t("settings.auto_start")))
         auto_row.addStretch()
