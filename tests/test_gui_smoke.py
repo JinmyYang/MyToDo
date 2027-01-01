@@ -3102,3 +3102,293 @@ def test_child_drag_stationary_pointer_does_not_oscillate(app, tmp_path):
         w._on_task_drag_finished(cid)
         app.processEvents()
         assert store.get(cid).parent_id is not None
+
+
+@pytest.mark.parametrize("where", ["viewport", "edit"])
+def test_edit_right_click_menu_keeps_editing_and_restores_focus(app, tmp_path, where):
+    """编辑态右键:弹编辑框菜单但不退出编辑,菜单关闭后焦点回到编辑框还能接着输入。
+
+    原 bug:菜单弹出激活弹出窗口让 edit 收到 FocusOut(PopupFocusReason),旧代码不区分
+    reason 直接提交并切回 label 页,留下一个还浮在屏幕上的编辑菜单;菜单关掉后焦点落
+    在 label 上,之后的 FocusOut 也不再发给已隐藏的 edit,会把编辑态卡死或双行同编。
+    """
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QContextMenuEvent, QFocusEvent, QTextCursor
+
+    store = TaskStore(tmp_path / "tasks.json")
+    task = store.add("初始文本")
+    other = store.add("另一任务")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(420, 300)
+    w.show()
+    app.processEvents()
+
+    try:
+        item = w._active_items[task.id]
+        other_item = w._active_items[other.id]
+        app.clipboard().setText("剪贴板内容")
+        item.start_edit()
+        item.edit.setPlainText("草稿文本")
+        item.edit.moveCursor(QTextCursor.End)
+        app.processEvents()
+
+        seen = {}
+        errors = []
+        orig_cs = item.edit.createStandardContextMenu
+
+        def wrapped_cs(*args, **kwargs):
+            menu = orig_cs(*args, **kwargs)
+
+            def inside_menu_loop():
+                try:
+                    # 模拟 Windows 弹出窗口激活时发来的焦点离开
+                    app.sendEvent(
+                        item.edit,
+                        QFocusEvent(QEvent.FocusOut, Qt.PopupFocusReason),
+                    )
+                    app.processEvents()
+                    seen["editing_during_menu"] = item._editing
+                    seen["page_during_menu"] = (
+                        item.stack.currentIndex() == item._EDIT_PAGE
+                    )
+                    seen["committed_too_early"] = task.text != "初始文本"
+                    paste_act = next(
+                        a for a in menu.actions() if a.objectName() == "edit-paste"
+                    )
+                    seen["paste_enabled"] = paste_act.isEnabled()
+                    paste_act.trigger()
+                except Exception as exc:  # noqa: BLE001 - 捕获后退出模态循环再抛
+                    errors.append(exc)
+                finally:
+                    menu.close()
+
+            menu.aboutToShow.connect(lambda: QTimer.singleShot(0, inside_menu_loop))
+            return menu
+
+        item.edit.createStandardContextMenu = wrapped_cs
+        target = item.edit.viewport() if where == "viewport" else item.edit
+        gpos = target.mapToGlobal(QPoint(8, 8))
+        try:
+            app.sendEvent(
+                target,
+                QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(8, 8), gpos),
+            )
+            app.processEvents()
+        finally:
+            item.edit.__dict__.pop("createStandardContextMenu", None)
+
+        assert not errors, errors
+        assert seen.get("editing_during_menu") is True
+        assert seen.get("page_during_menu") is True
+        assert seen.get("committed_too_early") is False
+        assert seen.get("paste_enabled") is True
+
+        # 菜单关闭后仍在编辑态,焦点回到编辑框,粘贴已生效
+        assert item._editing is True
+        assert item.stack.currentIndex() == item._EDIT_PAGE
+        assert item.label.isVisible() is False
+        assert "剪贴板内容" in item.edit.toPlainText()
+        assert app.focusWidget() is item.edit
+        assert item.edit.hasFocus() is True
+
+        # 接着输入并点走(失焦提交),正常退出编辑且保存完整文本
+        cur = item.edit.textCursor()
+        cur.movePosition(QTextCursor.End)
+        cur.insertText("后续输入")
+        expected = item.edit.toPlainText()
+        other_item.label.setFocus(Qt.MouseFocusReason)
+        app.processEvents()
+        assert item._editing is False
+        assert item.stack.currentIndex() == item._LABEL_PAGE
+        assert task.text == expected
+    finally:
+        w.close()
+
+
+class _FakeEditMenu:
+    """带真实 Signal 的假菜单,用来同步模拟菜单弹出期间的事件与关闭流程。"""
+
+    def __init__(self, exec_body=None):
+        from PySide6.QtCore import QObject, Signal
+
+        class _Emitter(QObject):
+            aboutToHide = Signal()
+
+        self._emitter = _Emitter()
+        self.aboutToHide = self._emitter.aboutToHide
+        self._exec_body = exec_body
+        self.exec_positions = []
+
+    def setAttribute(self, *args):
+        pass
+
+    def exec(self, *args):
+        self.exec_positions.append(args[0] if args else None)
+        if self._exec_body is not None:
+            self._exec_body(self)
+
+
+def test_edit_context_menu_consumed_on_edit_and_viewport(app, tmp_path, monkeypatch):
+    """edit 与 edit.viewport() 的 ContextMenu 事件都被消费,不走 C++ 默认菜单。"""
+    from PySide6.QtGui import QContextMenuEvent
+
+    store = TaskStore(tmp_path / "tasks.json")
+    task = store.add("内容")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+
+    try:
+        item = w._active_items[task.id]
+        item.start_edit()
+        app.processEvents()
+
+        menus = []
+
+        def make_fake():
+            def on_exec(m):
+                m.aboutToHide.emit()
+
+            m = _FakeEditMenu(on_exec)
+            menus.append(m)
+            return m
+
+        monkeypatch.setattr(item.edit, "createStandardContextMenu", make_fake)
+
+        expected_positions = []
+        for target in (item.edit, item.edit.viewport()):
+            ce = QContextMenuEvent(
+                QContextMenuEvent.Mouse, QPoint(3, 4), target.mapToGlobal(QPoint(3, 4))
+            )
+            expected_positions.append(ce.globalPos())
+            assert item.eventFilter(target, ce) is True
+            assert item._edit_menu_open is False
+            assert item._editing is True
+            assert item.stack.currentIndex() == item._EDIT_PAGE
+
+        assert len(menus) == 2
+        assert [m.exec_positions[0] for m in menus] == expected_positions
+
+        # 展示态或锁定态调用 _show_edit_context_menu 不应弹菜单
+        item._exit_edit()
+        item._show_edit_context_menu(QPoint(0, 0))
+        assert len(menus) == 2
+
+        # 菜单 exec 尚未返回时外部把窗口锁定(编辑已退出):菜单关闭不能把焦点抢给隐藏 edit
+        item._locked = False
+        item.set_locked(False)
+        item.start_edit()
+        item.edit.setPlainText("锁定时草稿")
+        observed = {}
+
+        def lock_during_exec(m):
+            item.set_locked(True)
+            item.label.setFocus(Qt.OtherFocusReason)
+            m.aboutToHide.connect(
+                lambda: observed.setdefault("focus_on_hidden_edit", item.edit.hasFocus())
+            )
+            m.aboutToHide.emit()
+
+        monkeypatch.setattr(
+            item.edit, "createStandardContextMenu", lambda: _FakeEditMenu(lock_during_exec)
+        )
+        item._show_edit_context_menu(QPoint(0, 0))
+        assert observed.get("focus_on_hidden_edit") is False
+        assert item._edit_menu_open is False
+        assert item.stack.currentIndex() == item._LABEL_PAGE
+    finally:
+        w.close()
+
+
+def test_right_click_other_task_while_editing_commits_and_closes_edit(app, tmp_path):
+    """编辑 A 时去右键任务 B 的 label:A 提交草稿并退出编辑,弹出的是 B 的任务菜单。"""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QContextMenuEvent
+    from PySide6.QtWidgets import QMenu
+
+    from sticky_tasks.i18n import t
+
+    store = TaskStore(tmp_path / "tasks.json")
+    ta = store.add("A 原文")
+    tb = store.add("B 原文")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(420, 300)
+    w.show()
+    app.processEvents()
+
+    seen = {}
+    errors = []
+
+    def inspect_and_close_b_menu():
+        try:
+            popups = [m for m in app.topLevelWidgets() if isinstance(m, QMenu) and m.isVisible()]
+            seen["visible_menus"] = len(popups)
+            seen["menu_texts"] = (
+                [a.text() for a in popups[0].actions() if not a.isSeparator()]
+                if popups
+                else []
+            )
+            seen["a_committed"] = ta.text
+            seen["a_editing"] = ia._editing
+            seen["a_page_is_label"] = ia.stack.currentIndex() == ia._LABEL_PAGE
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            for m in app.topLevelWidgets():
+                if isinstance(m, QMenu) and m.isVisible():
+                    m.close()
+
+    try:
+        ia = w._active_items[ta.id]
+        ib = w._active_items[tb.id]
+        ia.start_edit()
+        ia.edit.setPlainText("A 的草稿")
+        app.processEvents()
+
+        QTimer.singleShot(0, inspect_and_close_b_menu)
+        ev = QContextMenuEvent(
+            QContextMenuEvent.Mouse, QPoint(5, 5), ib.label.mapToGlobal(QPoint(5, 5))
+        )
+        app.sendEvent(ib.label, ev)
+        app.processEvents()
+
+        assert not errors, errors
+        assert seen["visible_menus"] == 1
+        assert t("task.edit") in seen["menu_texts"]  # 是任务菜单,不是输入框菜单
+        assert seen["a_committed"] == "A 的草稿"
+        assert seen["a_editing"] is False
+        assert seen["a_page_is_label"] is True
+
+        assert ia._editing is False and ib._editing is False
+        assert sum(1 for it in w._active_items.values() if it._editing) == 0
+    finally:
+        for m in app.topLevelWidgets():
+            if isinstance(m, QMenu) and m.isVisible():
+                m.close()
+        w.close()
+
+
+def test_unrelated_popup_focus_out_still_finishes_edit(app, tmp_path):
+    """非本编辑菜单引起的 PopupFocusReason 失焦仍按普通失焦处理:提交并退出编辑。"""
+    from PySide6.QtGui import QFocusEvent
+
+    store = TaskStore(tmp_path / "tasks.json")
+    task = store.add("原文")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+
+    try:
+        item = w._active_items[task.id]
+        item.start_edit()
+        item.edit.setPlainText("失焦提交的内容")
+        app.processEvents()
+
+        app.sendEvent(item.edit, QFocusEvent(QEvent.FocusOut, Qt.PopupFocusReason))
+        app.processEvents()
+        assert item._editing is False
+        assert item.stack.currentIndex() == item._LABEL_PAGE
+        assert task.text == "失焦提交的内容"
+    finally:
+        w.close()
+

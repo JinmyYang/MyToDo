@@ -439,6 +439,7 @@ class TaskItem(QWidget):
         self._fit_pending = False
         self._reset_edit_scroll_pending = False
         self._ignore_focus_out = False
+        self._edit_menu_open = False  # 编辑态右键菜单 exec 期间为 True
         self._press_global_pos = None
         self._dragging = False
         self._drag_cursor_override = False
@@ -717,6 +718,9 @@ class TaskItem(QWidget):
         edit.setCursor(QCursor(Qt.IBeamCursor))
         edit.setFixedHeight(edit.fontMetrics().lineSpacing() + 14)
         edit.installEventFilter(self)
+        # QPlainTextEdit 的 viewport 收到 ContextMenu 会在 C++ 内部直接调 contextMenuEvent,
+        # 不经过 edit 的事件过滤器,因此 viewport 也要拦截右键
+        edit.viewport().installEventFilter(self)
         edit.textChanged.connect(self._fit_edit_height)
         self.stack.addWidget(edit)
         self.edit = edit
@@ -776,6 +780,7 @@ class TaskItem(QWidget):
 
     def _exit_edit(self):
         self._reset_edit_scroll_pending = False
+        self._edit_menu_open = False
         self._editing = False
         # QStackedLayout 先隐藏旧页再更新索引:隐藏触发的 FocusOut 进来时
         # currentIndex 仍是编辑页,不加守卫会把 Escape 取消误判成失焦保存。
@@ -998,8 +1003,16 @@ class TaskItem(QWidget):
                 if self.label.hasSelectedText():
                     self.copy_text()
                 return True
-        if obj is getattr(self, "edit", None):
+        edit = getattr(self, "edit", None)
+        if edit is not None and (obj is edit or obj is edit.viewport()):
+            if event.type() == QEvent.ContextMenu:
+                self._show_edit_context_menu(event.globalPos())
+                return True
+        if obj is edit:
             if event.type() == QEvent.FocusOut:
+                if self._edit_menu_open and event.reason() == Qt.PopupFocusReason:
+                    # 自己的右键菜单抢焦点只是暂时的,菜单关闭时会把焦点还给 edit
+                    return False
                 if not self._ignore_focus_out:
                     self._on_editing_finished()
                 return False
@@ -1047,7 +1060,43 @@ class TaskItem(QWidget):
         if was_dragging:
             self.drag_finished.emit(self.task.id)
 
-    # ---- 右键菜单(仅展示态;编辑态让 QPlainTextEdit 自带菜单处理)----
+    def _show_edit_context_menu(self, global_pos):
+        """编辑态右键:弹编辑框标准菜单,期间不退出编辑,关闭后把焦点还给编辑框。
+
+        QPlainTextEdit 自带的右键菜单由 C++ 内部 exec,弹菜单激活弹出窗口会让 edit
+        收到 FocusOut(PopupFocusReason)。若照旧按失焦处理提交退出,edit 被隐藏,
+        菜单却还浮在屏幕上;菜单关掉后焦点落不到已隐藏的 edit,还会出现改别的行时
+        edit 收不到 FocusOut 而卡在编辑态的问题。这里自己接管 exec,只放行这次菜单
+        引起的临时焦点离开,并在 aboutToHide 时显式把焦点还给仍在编辑的 edit。
+        """
+        if (
+            self._locked
+            or self._edit_menu_open
+            or self.edit is None
+            or self.stack.currentIndex() != self._EDIT_PAGE
+        ):
+            return
+        menu = self.edit.createStandardContextMenu()
+        if menu is None:
+            return
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.aboutToHide.connect(self._restore_focus_after_edit_menu)
+        self._edit_menu_open = True
+        try:
+            menu.exec(global_pos)
+        finally:
+            # 只动 Python 属性:若嵌套事件循环里本行被外部删除,menu C++ 对象已随父对象析构
+            self._edit_menu_open = False
+
+    def _restore_focus_after_edit_menu(self):
+        if (
+            self._edit_menu_open
+            and not self._locked
+            and self.stack.currentIndex() == self._EDIT_PAGE
+        ):
+            self.edit.setFocus(Qt.PopupFocusReason)
+
+    # ---- 右键菜单(仅展示态;编辑态在 eventFilter 里弹编辑框标准菜单)----
     def contextMenuEvent(self, event):
         if self._locked:
             event.ignore()
