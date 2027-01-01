@@ -29,6 +29,7 @@ from .app_settings import AppSettings, MIN_BG_OPACITY
 from .i18n import LANG_EN, LANG_ZH, set_language, t
 from .restart import restart_app
 from .ui_chrome import (
+    CHROME_CARD_QSS, ChromeTitleBar, FramelessToolWindow,
     apply_window_chrome, ensure_app_chrome, make_swatch_icon, popup_list_qss,
     spin_arrow_urls,
 )
@@ -37,9 +38,18 @@ ACCENT = "#5ea0ff"
 WINDOW_BG = "#1f2026"
 
 WINDOW_QSS = """
-SettingsWindow, QProgressDialog {
+SettingsWindow {
+    background: transparent;
+    color: #e4e5ec;
+}
+QProgressDialog {
     background: #1f2026;
     color: #e4e5ec;
+}
+QLabel#chromeTitle {
+    color: #d8d9e2;
+    font-size: 13px;
+    font-weight: 600;
 }
 QLabel {
     color: #d8d9e2;
@@ -633,40 +643,38 @@ def _stop_worker(worker, grace_ms=1200):
         worker.wait(1000)
 
 
-class SettingsWindow(QWidget):
+class SettingsWindow(FramelessToolWindow):
     """外观设置独立窗口(非模态,实时预览)。"""
 
     changed = Signal()  # 任何设置变动时发出,主窗口据此实时刷新
     history_requested = Signal()
 
     def __init__(self, settings: AppSettings, parent=None):
-        super().__init__(parent)
+        super().__init__(None, resizable=False)
         ensure_app_chrome(QApplication.instance())
         # 窗口文案跟随 settings 里的语言(启动时 main.py 已全局同步,
         # 这里再确保窗口自身始终与自己的 settings 一致)
         set_language(settings.language)
         self.setWindowTitle(t("settings.title"))
-        # 独立窗口(不挂主窗口):挂父窗口会被系统当成"附属窗口",
-        # 永远压在便签上面,点主窗口也顶不到最前。
-        self.setWindowFlags(Qt.Tool | Qt.WindowCloseButtonHint)
-        self.setStyleSheet(WINDOW_QSS)
-        self.setFixedWidth(336)
-        apply_window_chrome(self, caption_color=WINDOW_BG)
-
+        # 无边框自定义标题栏:避免系统深色标题栏关闭按钮悬停时整块大红。
+        # 独立 Qt.Tool 窗口不挂父窗口,点主窗口能正常顶到最前。
+        self.setStyleSheet(WINDOW_QSS + CHROME_CARD_QSS)
+        self.card.setFixedWidth(336)
         self._settings = settings
         self._check_worker = None
         self._download_state = None
         self._build_ui()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        apply_window_chrome(self, caption_color=WINDOW_BG)
+        # 摆放位置在 show() 之前就会算,先把固定尺寸算好(否则默认宽度 640 会被当成超宽窗口夹到屏幕边缘)
+        self.adjustSize()
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        root = self.card_layout
         root.setSizeConstraint(QLayout.SetFixedSize)
-        root.setContentsMargins(20, 16, 20, 18)
+        root.setContentsMargins(20, 12, 20, 18)
         root.setSpacing(8)
+
+        self._title_bar = ChromeTitleBar(t("settings.title"))
+        root.addWidget(self._title_bar)
 
         # ---- 预设主题(迷你预览色卡 + 选中高亮环) ----
         root.addWidget(self._row_label(t("settings.presets")))
@@ -1147,8 +1155,14 @@ class SettingsWindow(QWidget):
 
     def _refresh_font_preview(self):
         font = QFont(self._settings.font_family)
-        font.setPixelSize(self._size_spin.value())
+        size = self._size_spin.value()
+        font.setPixelSize(size)
         self._font_preview.setFont(font)
+        # 窗口 QSS 的 QLabel { font-size: 12px } 在样式重算时会盖掉 setFont 的字号,
+        # 用控件级 QSS 同步字号与字体族,保证预览与滑杆实时一致。
+        self._font_preview.setStyleSheet(
+            f'font-size: {size}px; font-family: "{self._settings.font_family}";'
+        )
         self._font_preview.setToolTip(self._settings.font_family)
 
     def _sync_preset_selection(self):

@@ -5,7 +5,7 @@ from datetime import datetime
 from PySide6.QtCore import Qt, Signal, QEvent, QPointF, QRectF, QSize
 from PySide6.QtGui import QCursor, QFont, QFontMetricsF, QPainter, QPen, QColor
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTreeWidget,
+    QWidget, QHBoxLayout, QLabel, QPushButton, QTreeWidget,
     QTreeWidgetItem, QMessageBox, QAbstractItemView, QHeaderView,
     QStyledItemDelegate, QStyle, QStyleOptionViewItem, QApplication,
 )
@@ -13,12 +13,12 @@ from PySide6.QtWidgets import (
 from . import dialogs
 from .i18n import t
 from .task_item import TEXT_MASK
-from .ui_chrome import apply_window_chrome, ensure_app_chrome
+from .ui_chrome import CHROME_CARD_QSS, ChromeTitleBar, FramelessToolWindow, ensure_app_chrome
 
 
 HISTORY_QSS = """
 HistoryWindow {
-    background: #1f2026;
+    background: transparent;
 }
 QLabel {
     color: #d8d9e2;
@@ -276,45 +276,39 @@ class _HistoryDelegate(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
 
-class HistoryWindow(QWidget):
+class HistoryWindow(FramelessToolWindow):
     """展示历史任务，并执行批量恢复或永久删除。"""
 
     changed = Signal()
 
     def __init__(self, store, parent=None):
-        super().__init__(parent)
+        super().__init__(None, resizable=True)
         ensure_app_chrome(QApplication.instance())
         self.store = store
         self.setWindowTitle(t("history.title"))
-        # 独立窗口(不挂父窗口):挂父窗口会被系统当成"附属窗口",
-        # 永远压在父窗口上面,点主窗口也顶不到最前。
-        self.setWindowFlags(Qt.Tool | Qt.WindowCloseButtonHint)
-        self.setStyleSheet(HISTORY_QSS)
+        # 无边框自定义标题栏:去掉系统深色标题栏关闭按钮的大红悬停方块。
+        # 独立 Qt.Tool 窗口不挂父窗口,点主窗口能正常顶到最前。
+        self.setStyleSheet(HISTORY_QSS + CHROME_CARD_QSS)
+        self.setMinimumSize(520, 320)
         self.resize(660, 460)
         self._text_hidden = False  # 隐私模式:任务文本显示为掩码
         self._locked = False       # 锁定模式:禁止从历史窗口恢复/删除
-        apply_window_chrome(self, caption_color="#1f2026")
         self._build_ui()
         self.refresh()
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        apply_window_chrome(self, caption_color="#1f2026")
-
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        root = self.card_layout
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(12)
 
-        title_row = QHBoxLayout()
-        title = QLabel(t("history.title"))
-        title.setObjectName("title")
-        title_row.addWidget(title)
-        title_row.addStretch()
+        title_bar = ChromeTitleBar(t("history.title"))
+        title_bar.title_label.setObjectName("title")
+        title_bar.layout().setSpacing(12)
+        self._title_bar = title_bar
         self.count_label = QLabel()
         self.count_label.setObjectName("countPill")
-        title_row.addWidget(self.count_label)
-        root.addLayout(title_row)
+        title_bar.add_trailing(self.count_label)
+        root.addWidget(title_bar)
 
         self.tree = QTreeWidget()
         self.tree.setColumnCount(4)

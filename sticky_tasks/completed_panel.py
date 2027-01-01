@@ -1,11 +1,13 @@
 """已完成任务面板:列出已完成任务,可恢复或右键删除。"""
 
+import math
+
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea,
     QMenu, QSizePolicy,
 )
-from PySide6.QtCore import Signal, Qt, QRectF, QPointF
-from PySide6.QtGui import QCursor, QFont, QPainter, QPen, QColor
+from PySide6.QtCore import Signal, Qt, QRectF
+from PySide6.QtGui import QCursor, QFont, QPainter, QPainterPath, QPen, QColor
 
 from .app_settings import Theme, _mix
 from .i18n import t
@@ -152,41 +154,50 @@ class _RestoreButton(QPushButton):
         super().mouseReleaseEvent(event)
 
     def paintEvent(self, event):
-        # 不画 QPushButton 默认文本/方框,完全自绘
+        # 不画 QPushButton 默认文本/方框,完全自绘;悬停只给柔和浅色底,不铺大蓝块
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         theme = self._theme
-        acc = theme.accent_color if theme is not None else QColor("#5ea0ff")
         ico = theme.icon_color if theme is not None else QColor("#a0a4ae")
+        hov_ico = theme.icon_hover_color if theme is not None else QColor("#d0d0d8")
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        if self._hovered:
+        if self._hovered or self._pressed:
+            hl_alpha = theme.highlight_color.alpha() if theme is not None else 22
+            alpha = min(255, hl_alpha + (18 if self._pressed else 10))
+            bg = QColor(ico.red(), ico.green(), ico.blue(), alpha)
             p.setPen(Qt.NoPen)
-            c = QColor(acc)
-            if self._pressed:
-                c = QColor(max(0, acc.red() - 24), max(0, acc.green() - 24), max(0, acc.blue() - 24))
-            p.setBrush(c)
+            p.setBrush(bg)
             p.drawRoundedRect(r, 7, 7)
-            icon_col = QColor("#ffffff")
-        else:
-            icon_col = ico
-        pen = QPen(icon_col, 1.5)
+        icon_col = hov_ico if self._hovered else ico
+        pen = QPen(icon_col, 1.55)
+        pen.setCosmetic(True)  # 坐标缩放时不加粗线宽
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
-        cx, cy = self.width() / 2, self.height() / 2 + 0.5
-        rad = 4.6
-        # 逆时针圆弧(从右上偏右起顺时针跨度 285° 逆时针回绕 → 留缺口在右上)
-        rect_arc = QRectF(cx - rad, cy - rad, rad * 2, rad * 2)
-        p.drawArc(rect_arc, 45 * 16, 285 * 16)
-        # 箭头画在圆弧起点(45°,右上角),沿切线指向缺口上方
-        p.drawLine(QPointF(cx + 1.6, cy - 4.8), QPointF(cx + 4.6, cy - 3.6))
-        p.drawLine(QPointF(cx + 1.6, cy - 4.8), QPointF(cx + 4.8, cy - 0.8))
+
+        # 标准 rotate-ccw 图标几何(24x24 逻辑坐标系):圆弧终点与箭头起点精确衔接,
+        # 不再出现圆弧是圆弧、箭头是箭头的断开的 C 形。
+        scale = 14.5 / 24.0
+        p.translate(self.width() / 2.0, self.height() / 2.0)
+        p.scale(scale, scale)
+        p.translate(-12.0, -12.0)
+        arc_box = QRectF(3.0, 3.0, 18.0, 18.0)
+        start_deg, span_deg = 199.47, 295.53
+        theta = math.radians(start_deg)
+        path = QPainterPath()
+        path.moveTo(12.0 + 9.0 * math.cos(theta), 12.0 - 9.0 * math.sin(theta))
+        path.arcTo(arc_box, start_deg, span_deg)
+        path.lineTo(1.0, 10.0)
+        path.moveTo(1.0, 4.0)
+        path.lineTo(1.0, 10.0)
+        path.lineTo(7.0, 10.0)
+        p.drawPath(path)
         p.end()
 
 
 class _CompletedRow(QFrame):
-    """已完成任务行:左侧完成圆标 + 文本 + 归属提示 + 恢复按钮;右键删除。"""
+    """已完成任务行:文本 + 归属提示 + 恢复按钮;右键删除。"""
 
     delete_requested = Signal(str)
 
@@ -195,33 +206,11 @@ class _CompletedRow(QFrame):
         self.setObjectName("completedItem")
         self.setAttribute(Qt.WA_StyledBackground)
         self._task_id = task_id
-        self._theme = None
         self.label = None        # 任务文本
         self.hint = None         # 行尾说明:「↳ 上级任务」
         self.btn = None          # 恢复按钮
         self.parent_text = ""    # 上级任务名(用来提示归属)
         self.with_parent = False # 恢复时是否要连带把上级也恢复
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        theme = self._theme
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        acc = theme.accent_color if theme is not None else QColor("#5ea0ff")
-        # cx=15 加上 body 左外边距 6 = 面板坐标 x=21,与主列表圆点中心严格同心
-        cx, cy = 15.0, self.height() / 2
-        r = 5.6
-        fill = QColor(acc.red(), acc.green(), acc.blue(), 95)
-        p.setPen(Qt.NoPen)
-        p.setBrush(fill)
-        p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
-        pen = QPen(QColor(255, 255, 255, 220), 1.2)
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        p.setPen(pen)
-        p.drawLine(QPointF(cx - 2.4, cy + 0.1), QPointF(cx - 0.6, cy + 1.8))
-        p.drawLine(QPointF(cx - 0.6, cy + 1.8), QPointF(cx + 2.5, cy - 1.8))
-        p.end()
 
     def enterEvent(self, event):
         if self.btn is not None:
@@ -274,7 +263,6 @@ class CompletedPanel(QWidget):
         self.setStyleSheet(build_panel_qss(theme))
         # 字体/字号变化时同步刷新已存在的行(不必等下次 set_tasks 重建)
         for row in self._row_for.values():
-            row._theme = theme
             if row.label is not None:
                 font = QFont(theme.font_family)
                 font.setPixelSize(max(9, theme.font_size - 1))
@@ -379,12 +367,12 @@ class CompletedPanel(QWidget):
 
     def _make_row(self, task, parent_text="", with_parent=False):
         row = _CompletedRow(task.id)
-        row._theme = self._theme
         row.parent_text = parent_text
         row.with_parent = with_parent
         h = QHBoxLayout(row)
-        # 左内边距 34 + body 左外边距 6 = 文字起点在面板坐标 x=40,与主列表任务文字对齐
-        h.setContentsMargins(34, 4, 6, 4)
+        # 左内边距 56 + body 左外边距 6 + 主窗口外边距 8 = 窗口坐标 x=70,
+        # 与主列表任务文字左缘精确对齐(左侧蓝勾圆标去掉后不留空圆位)
+        h.setContentsMargins(56, 4, 6, 4)
         h.setSpacing(8)
         # 注入零宽空格提供断行点:与主列表一致,连续数字/无空格长串也能换行
         lbl = QLabel(self._display_text(task.text or ""))

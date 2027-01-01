@@ -3392,3 +3392,335 @@ def test_unrelated_popup_focus_out_still_finishes_edit(app, tmp_path):
     finally:
         w.close()
 
+
+# ---- 简约外观去味:无装饰蓝点/蓝勾、恢复箭头、柔和关闭叉、柔外投影 ----
+
+
+def test_header_brand_dot_removed_and_title_aligned(app, tmp_path):
+    """JUST DO IT 左侧没有蓝色点缀圆点,标题贴在顶栏左边距处(锁定态也不乱跑)。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    store.add("任务一")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(360, 420)
+    w.show()
+    app.processEvents()
+
+    try:
+        assert not hasattr(w.header, "brand_dot")
+        assert not [
+            c for c in w.header.findChildren(QWidget) if type(c).__name__ == "_BrandDot"
+        ]
+        assert w.header.title_label.isVisible()
+        assert w.header.title_label.text() == "JUST DO IT."
+        expected_x = w.container.mapTo(w, QPoint(0, 0)).x() + (
+            w.header.layout().contentsMargins().left()
+        )
+        assert w.header.title_label.mapTo(w, QPoint(0, 0)).x() == expected_x
+
+        w.set_locked(True)
+        app.processEvents()
+        assert w.header.title_label.isVisible()
+        assert w.header.title_label.mapTo(w, QPoint(0, 0)).x() == expected_x
+    finally:
+        w.close()
+
+
+def test_completed_rows_no_blue_badge_and_text_aligned(app, tmp_path):
+    """已完成行左侧不再画蓝勾圆标,文字左缘与主列表任务文字精确对齐。"""
+    from PySide6.QtGui import QImage
+
+    store = TaskStore(tmp_path / "tasks.json")
+    a1 = store.add("活跃一")
+    store.add("活跃二")
+    p = store.add("父任务")
+    c1 = store.add("已完成顶层")
+    c2 = store.add("已完成子项", parent_id=p.id)
+    store.complete(c1.id)
+    store.complete(c2.id)
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(380, 480)
+    w.show()
+    if not w._completed_expanded:
+        w.toggle_completed()
+    app.processEvents()
+
+    try:
+        active_item = w._active_items[a1.id]
+        active_text_x = active_item.label.mapTo(w, QPoint(0, 0)).x()
+        rows = list(w.completed_panel._row_for.values())
+        assert len(rows) == 2
+        for row in rows:
+            # 不再自绘任何蓝底白勾圆标(QFrame 默认背景即可)
+            assert "paintEvent" not in type(row).__dict__
+            assert row.label.mapTo(w, QPoint(0, 0)).x() == active_text_x
+
+            # 左侧让位区域里也没有蓝色圆点像素
+            im = row.grab().toImage()
+            margin_right = row.layout().contentsMargins().left() - 4
+            blue_pixels = 0
+            for x in range(0, max(1, margin_right)):
+                for y in range(0, im.height(), 2):
+                    c = im.pixelColor(x, y)
+                    if c.alpha() > 80 and c.blue() > c.red() + 50 and c.blue() > 120:
+                        blue_pixels += 1
+            assert blue_pixels == 0
+    finally:
+        w.close()
+
+
+def _max_alpha_near(im, x, y, r=2):
+    best = 0
+    for xx in range(max(0, x - r), min(im.width(), x + r + 1)):
+        for yy in range(max(0, y - r), min(im.height(), y + r + 1)):
+            best = max(best, im.pixelColor(xx, yy).alpha())
+    return best
+
+
+def test_restore_button_arrow_connected_and_hover_soft(app, tmp_path):
+    """恢复按钮画完整的逆时针回转箭头(箭头两翼与圆弧都有笔画),悬停不铺实色蓝块。"""
+    from PySide6.QtGui import QImage, QRegion
+    from sticky_tasks.completed_panel import _RestoreButton
+
+    btn = _RestoreButton()
+    btn.set_theme(AppSettings().to_theme())
+    btn.resize(24, 24)
+
+    def render_btn():
+        im = QImage(24, 24, QImage.Format_ARGB32)
+        im.fill(Qt.transparent)
+        btn.render(im, QPoint(0, 0), QRegion(), QWidget.RenderFlags(0))
+        return im
+
+    im = render_btn()
+    scale = 14.5 / 24.0
+
+    def to_widget(lx, ly):
+        return round(12 + (lx - 12) * scale), round(12 + (ly - 12) * scale)
+
+    # 箭头竖翼(1,7)、横翼(4,10)、底部圆弧(12,21)、右侧圆弧(21,12) 都要画出来
+    for pt in ((1, 7), (4, 10), (12, 21), (21, 12)):
+        wx, wy = to_widget(*pt)
+        assert _max_alpha_near(im, wx, wy) > 110, f"缺少笔画点 {pt} -> ({wx},{wy})"
+
+    # 悬停态只铺柔和浅色底,不是不透明的强调色蓝块
+    btn._hovered = True
+    im_hover = render_btn()
+    bg_px = im_hover.pixelColor(2, 12)
+    assert 0 < bg_px.alpha() < 80, f"悬停底过实 alpha={bg_px.alpha()}"
+
+
+def _send_click(widget, local_pt):
+    global_pt = widget.mapToGlobal(local_pt)
+    for et, btns in (
+        (QEvent.MouseButtonPress, Qt.LeftButton),
+        (QEvent.MouseButtonRelease, Qt.NoButton),
+    ):
+        app = QApplication.instance()
+        app.sendEvent(
+            widget,
+            QMouseEvent(
+                et, QPointF(local_pt), QPointF(global_pt),
+                Qt.LeftButton, btns, Qt.NoModifier,
+            ),
+        )
+
+
+def test_tool_windows_custom_close_and_esc(app, tmp_path):
+    """设置/历史窗口无边框 + 柔和小叉:无大红悬停,点击小叉和 Esc 都能关闭(隐藏)。"""
+    from PySide6.QtGui import QColor, QImage, QKeyEvent, QRegion
+    from sticky_tasks.settings_dialog import SettingsWindow
+    from sticky_tasks.history_window import HistoryWindow
+
+    store = TaskStore(tmp_path / "tasks.json")
+    store.add("一条历史")
+    s = store.active_tasks()[0]
+    store.complete(s.id)
+
+    for win in (SettingsWindow(AppSettings()), HistoryWindow(store)):
+        try:
+            flags = win.windowFlags()
+            assert flags & Qt.Tool
+            assert flags & Qt.FramelessWindowHint
+            assert not (flags & Qt.WindowCloseButtonHint)
+            win.show()
+            app.processEvents()
+            assert win.isVisible()
+
+            cb = win._title_bar.close_button
+            renders = []
+            for hov, pr in ((False, False), (True, False), (True, True)):
+                cb._hovered, cb._pressed = hov, pr
+                im = QImage(26, 26, QImage.Format_ARGB32)
+                im.fill(QColor("#1f2026"))
+                cb.render(im, QPoint(0, 0), QRegion(), QWidget.RenderFlags(0))
+                renders.append(im)
+                red_px = sum(
+                    1
+                    for x in range(26)
+                    for y in range(26)
+                    if (
+                        im.pixelColor(x, y).red() > 150
+                        and im.pixelColor(x, y).green() < 90
+                        and im.pixelColor(x, y).blue() < 90
+                    )
+                )
+                assert red_px == 0, "关闭按钮出现大红底色"
+            cb._hovered = cb._pressed = False
+
+            # 普通态有清晰的叉笔画;悬停底只比底色略亮一点(不铺大红/大色块)
+            stroke_px = sum(
+                1
+                for x in range(7, 19)
+                for y in range(7, 19)
+                if renders[0].pixelColor(x, y).red() > 100
+            )
+            assert stroke_px > 8
+            delta = renders[1].pixelColor(4, 13).red() - renders[0].pixelColor(4, 13).red()
+            assert 0 < delta < 35
+
+            # 点小叉关闭,且不会误触发拖动
+            cb._hovered = False
+            _send_click(cb, QPoint(13, 13))
+            app.processEvents()
+            assert not win.isVisible()
+            assert win._drag_offset is None
+
+            win.show()
+            app.processEvents()
+            assert win.isVisible()
+            app.sendEvent(
+                win,
+                QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier),
+            )
+            app.processEvents()
+            assert not win.isVisible()
+        finally:
+            win.close()
+
+    sw = SettingsWindow(AppSettings())
+    assert sw.width() == 336
+    sw.close()
+
+
+def test_history_title_drag_and_edge_resize_fallback(app, tmp_path, monkeypatch):
+    """无边框历史窗口:标题栏按住可拖动,右边缘可缩放(startSystem* 不可用时手动兜底)。"""
+    from PySide6.QtGui import QWindow
+    from sticky_tasks.history_window import HistoryWindow
+
+    monkeypatch.setattr(QWindow, "startSystemMove", lambda self: False)
+    monkeypatch.setattr(QWindow, "startSystemResize", lambda self, edges: False)
+
+    store = TaskStore(tmp_path / "tasks.json")
+    win = HistoryWindow(store)
+    try:
+        win.move(120, 90)
+        win.show()
+        app.processEvents()
+
+        bar = win._title_bar
+        title_right = bar.title_label.geometry().right()
+        close_left = bar.close_button.geometry().left()
+        lx = (title_right + close_left) // 2
+        local0 = QPointF(lx, 13)
+        global0 = QPointF(bar.mapToGlobal(QPoint(int(lx), 13)))
+
+        app.sendEvent(
+            bar,
+            QMouseEvent(
+                QEvent.MouseButtonPress, local0, global0,
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+            ),
+        )
+        assert win._drag_offset is not None
+        app.sendEvent(
+            bar,
+            QMouseEvent(
+                QEvent.MouseMove, local0 + QPointF(35, 24), global0 + QPointF(35, 24),
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+            ),
+        )
+        assert (win.x(), win.y()) == (155, 114)
+        app.sendEvent(
+            bar,
+            QMouseEvent(
+                QEvent.MouseButtonRelease, local0 + QPointF(35, 24), global0 + QPointF(35, 24),
+                Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+            ),
+        )
+        assert win._drag_offset is None
+
+        # 右边缘拖动缩放
+        wpos = QPoint(win.width() - 3, win.height() // 2)
+        assert win.edge_at(wpos) & Qt.RightEdge
+        card_local = win.card.mapFrom(win, wpos)
+        gpos0 = QPointF(win.card.mapToGlobal(card_local))
+        start_w = win.width()
+        app.sendEvent(
+            win.card,
+            QMouseEvent(
+                QEvent.MouseButtonPress, QPointF(card_local), gpos0,
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+            ),
+        )
+        assert win._manual_resize is not None
+        app.sendEvent(
+            win.card,
+            QMouseEvent(
+                QEvent.MouseMove, QPointF(card_local) + QPointF(40, 0), gpos0 + QPointF(40, 0),
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+            ),
+        )
+        assert win.width() == start_w + 40
+        app.sendEvent(
+            win.card,
+            QMouseEvent(
+                QEvent.MouseButtonRelease, QPointF(card_local) + QPointF(40, 0), gpos0 + QPointF(40, 0),
+                Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+            ),
+        )
+        assert win._manual_resize is None
+    finally:
+        win.close()
+
+
+def test_edge_shadow_soft_no_black_ring_on_light_theme(app, tmp_path):
+    """浅色背景高不透明度放在浅色桌面上:容器外侧不再有浓黑羽化圈。"""
+    from PySide6.QtGui import QImage, QPainter, QColor
+
+    store = TaskStore(tmp_path / "tasks.json")
+    store.add("浅色任务")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.settings.bg_color = "#F2F2F4"
+    w.settings.text_color = "#2A2D35"
+    w.settings.bg_opacity = 245
+    w.apply_theme()
+    w.resize(340, 420)
+    w.show()
+    app.processEvents()
+
+    try:
+        wallpaper = QColor("#D5DCE6")
+        im = QImage(w.width(), w.height(), QImage.Format_ARGB32)
+        im.fill(wallpaper)
+        p = QPainter(im)
+        w.render(p, QPoint(0, 0))
+        p.end()
+
+        x_edge = w.container.geometry().left() - 1  # 紧贴容器外侧的像素(外层透明边距内)
+        y_mid = w.height() // 2
+        near = im.pixelColor(x_edge, y_mid)
+        avg = (near.red() + near.green() + near.blue()) / 3
+        assert avg > 175, f"容器外侧出现暗带,亮度={avg}"
+
+        outer = im.pixelColor(0, y_mid)
+        assert abs(outer.red() - wallpaper.red()) < 12
+        assert abs(outer.green() - wallpaper.green()) < 12
+
+        # 位图 alpha 剖面单调向外递减,且边缘外侧不堆叠高 alpha
+        pm_img = w._edge_fade_pixmap().toImage()
+        alphas = [pm_img.pixelColor(x, y_mid).alpha() for x in range(0, 8)]
+        assert alphas == sorted(alphas)  # 从外到内平滑递增
+        assert alphas[0] < 8 and alphas[-1] < 40
+    finally:
+        w.close()
+

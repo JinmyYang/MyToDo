@@ -98,6 +98,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/test_gui_smoke.py -v
 - **完成动作的边界**:空任务被点完成时直接删除,不进已完成栏(避免空任务堆积)。
 - **圆点不抢焦点**:`TaskItem.dot` 设 `Qt.NoFocus`,点完成时不会触发文本框的 `editingFinished`,避免完成与保存逻辑冲突。
 - **半透明 + 圆角**:窗口 `WA_TranslucentBackground` + 容器 `rgba` 背景,文字保持不透明清晰;圆角外区域透明。
+- **简约外观细节**:标题 `JUST DO IT.` 左侧不加装饰圆点;已完成栏不画左侧蓝勾圆标,文字左缘与主列表文字对齐(行左内边距 `56`),恢复按钮自绘几何衔接的逆时针 `rotate-ccw` 矢量箭头,悬停只给柔和浅色底;设置/历史窗口继承 `ui_chrome.FramelessToolWindow`(无边框卡片 + 自定义标题栏 `ChromeTitleBar` + 柔和小叉 `ChromeCloseButton`,关闭即隐藏供主窗口复用),不要用原生深色标题栏(系统关闭悬停是整块大红);主窗口外圈投影用 `QGraphicsBlurEffect` 高斯模糊,不要再用多层外扩环带叠加(会在内沿叠出黑框)。
 - **拖动/缩放**:标题栏空白处与列表底部「新建任务」下方空白可按住拖动窗口(Arrow 光标);边缘 10px 内拖动缩放;锁定后禁止拖拽缩放。任务行的文字区(IBeam 光标)左键拖动只做文字框选(Ctrl+C 复制),双击进编辑;只有行左侧专用拖拽手柄(`GripButton`,OpenHand 光标)按住移动才拖拽任务排序/换组,拖拽期间全局保持握拳光标(ClosedHand);行内其它空白为 Arrow 光标,按下不排序也不移动窗口。
 
 ## 开发约定

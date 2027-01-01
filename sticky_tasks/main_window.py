@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QScrollArea, QFrame,
     QApplication, QMenu, QGraphicsOpacityEffect, QAbstractButton,
+    QGraphicsBlurEffect, QGraphicsScene,
 )
 from PySide6.QtCore import (
     Qt, QEvent, QSize, QPointF, Signal, QRectF, QPropertyAnimation, QEasingCurve,
@@ -14,7 +15,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QCursor, QPixmap, QPainter, QPainterPath, QColor, QIcon, QFont, QPen,
-    QShortcut, QKeySequence,
+    QShortcut, QKeySequence, QBrush,
 )
 
 from . import APP_NAME
@@ -453,27 +454,6 @@ class EyeButton(_HeaderIconButton):
             p.drawLine(QPointF(cx - 7.2, cy + 6.6), QPointF(cx + 7.2, cy - 6.6))
 
 
-class _BrandDot(QWidget):
-    """标题前的小点缀:一枚随强调色变化的圆点,给素色便签一点识别度。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(8, 8)
-        self._color = QColor("#5ea0ff")
-
-    def set_theme(self, theme: Theme):
-        self._color = theme.accent_color
-        self.update()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        p.setBrush(self._color)
-        p.drawEllipse(QPointF(4.0, 4.0), 2.6, 2.6)
-        p.end()
-
-
 class _InlineAddButton(QPushButton):
     """列表底部的行内「新建任务」行:+ 对齐圆点列,文字对齐任务文字列。"""
 
@@ -547,9 +527,6 @@ class HeaderBar(QFrame):
         hl.setSpacing(7)
         # 固定高度:锁头隐藏(锁定+鼠标移出)时顶部栏不塌缩
         self.setFixedHeight(6 + 28 + 6)
-
-        self.brand_dot = _BrandDot(self)
-        hl.addWidget(self.brand_dot)
 
         self.title_label = QLabel("JUST DO IT.")
         self.title_label.setObjectName("titleLabel")
@@ -819,9 +796,10 @@ class MainWindow(QWidget):
             return
         p = QPainter(self)
         p.drawPixmap(0, 0, self._edge_fade_pixmap())
-        # 沿容器外沿补一圈极细描边:低透明度便签放在纯白壁纸上也有干净边界
+        # 沿容器外沿补一圈极细描边:低透明度便签放在壁纸上也有干净边界。
+        # 用低透明度细线即可,不加深色外晕,避免浅色卡片像套了圈黑框。
         strength = min(1.0, self.theme.bg_opacity / 180.0)
-        alpha = int((28 if self.theme.is_dark else 24) * strength)
+        alpha = int((24 if self.theme.is_dark else 16) * strength)
         if alpha > 0:
             base = 255 if self.theme.is_dark else 0
             cr = QRectF(self.container.geometry()).adjusted(0.5, 0.5, -0.5, -0.5)
@@ -859,34 +837,37 @@ class MainWindow(QWidget):
         return pm
 
     def _paint_edge_fade(self, p):
-        """容器边缘向外逐渐虚化(羽化),替代硬阴影。
+        """容器外的柔和投影(高斯模糊,只画在容器外那 8px 透明边距里)。
 
-        从容器边缘向外画多层同心圆角矩形的"环带"(外扩矩形减去容器矩形),
-        越往外 alpha 越低,形成背景色→透明的柔和过渡。
-        环带画法保证容器内部不被叠加任何颜色,透明度与滑杆值一致。
-        阴影统一用低透明度的深中性色,避免浅色主题在壁纸上晕出一圈白雾。
+        旧实现用 14 层「外矩形减容器」的环带叠加,每内一层都盖在外层之上,
+        最贴边的一圈叠了全部 14 层近黑色(8,10,16)/(20,24,36),内沿累积约 73% 黑,
+        浅色主题或高不透明度下像套了一圈黑框。
+        现在用 QGraphicsBlurEffect 做一次真实模糊,并按主题调整颜色与强度:
+        深色主题用柔和暗投影,浅色主题用更淡的中性灰投影并略向下偏移。
         """
+        w, h = self.width(), self.height()
         cr = QRectF(self.container.geometry())
-        radius = 10.0
-        fade = 7.0       # 虚化区域宽度(略小于 8px 外边距)
-        layers = 14
-        base = QColor(8, 10, 16) if self.theme.is_dark else QColor(20, 24, 36)
-        # 羽化强度随背景透明度等比缩放:低透明度时不再残留一圈可见薄雾
         fade_strength = self.theme.bg_opacity / 255.0
-        peak = 52 if self.theme.is_dark else 40
-        p.setPen(Qt.NoPen)
-        inner = QPainterPath()
-        inner.addRoundedRect(cr, radius, radius)
-        for i in range(layers, 0, -1):
-            expand = fade * i / layers
-            # 越贴近容器边缘越不透明,最外层趋近全透明
-            alpha = int(peak * fade_strength * (1.0 - (i - 1) / layers))
-            rect = cr.adjusted(-expand, -expand, expand, expand)
-            r = radius + expand
-            ring = QPainterPath()
-            ring.addRoundedRect(rect, r, r)
-            p.setBrush(QColor(base.red(), base.green(), base.blue(), alpha))
-            p.drawPath(ring.subtracted(inner))  # 只画容器外的那圈环
+        if fade_strength <= 0:
+            return
+        is_dark = self.theme.is_dark
+        color = (
+            QColor(10, 12, 18, int(105 * fade_strength))
+            if is_dark
+            else QColor(45, 50, 62, int(42 * fade_strength))
+        )
+        shadow_rect = cr.adjusted(0.0, 1.0, 0.0, 2.0)
+        shadow_path = QPainterPath()
+        shadow_path.addRoundedRect(shadow_rect, 10.0, 10.0)
+        scene = QGraphicsScene()
+        scene.setSceneRect(QRectF(0, 0, w, h))
+        item = scene.addPath(shadow_path, QPen(Qt.NoPen), QBrush(color))
+        blur = QGraphicsBlurEffect()
+        blur.setBlurRadius(8.0)
+        item.setGraphicsEffect(blur)
+        p.save()
+        scene.render(p, QRectF(0, 0, w, h), QRectF(0, 0, w, h))
+        p.restore()
 
     # ---- 加载 ----
     def _update_empty_hint(self):
@@ -1638,8 +1619,7 @@ class MainWindow(QWidget):
         self.setStyleSheet(_main_menu_qss(t))
         # 全局字体
         self.setFont(QFont(t.font_family, 10))
-        # 顶栏小圆点与图标按钮
-        self.header.brand_dot.set_theme(t)
+        # 顶栏图标按钮
         self.header.lock_btn.set_theme(t)
         self.header.pin_btn.set_theme(t)
         self.header.eye_btn.set_theme(t)
