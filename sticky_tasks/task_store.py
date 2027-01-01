@@ -53,15 +53,26 @@ class Task:
 
     @classmethod
     def from_dict(cls, d):
+        if not isinstance(d, dict):
+            raise TypeError("任务记录必须是对象")
+        task_id = d.get("id")
+        text = d.get("text", "")
+        parent_id = d.get("parent_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise ValueError("任务 id 必须是非空字符串")
+        if not isinstance(text, str):
+            raise ValueError("任务 text 必须是字符串")
+        if parent_id is not None and not isinstance(parent_id, str):
+            raise ValueError("任务 parent_id 必须是字符串或 null")
         return cls(
-            id=d["id"],
-            text=d.get("text", ""),
+            id=task_id,
+            text=text,
             completed=d.get("completed", False),
             created_at=d.get("created_at"),
             completed_at=d.get("completed_at"),
             deleted=d.get("deleted", False),
             deleted_at=d.get("deleted_at"),
-            parent_id=d.get("parent_id"),
+            parent_id=parent_id,
             collapsed=d.get("collapsed", False),
         )
 
@@ -79,6 +90,9 @@ class TaskStore:
         self.tasks = []
         self.load_warning = None
         self.corrupt_backup_path = None
+        self.save_error = None
+        # 可选回调 fn(message_or_None):保存失败传原因,下一次保存成功传 None
+        self.on_save_error = None
         self.load()
 
     # ---- 持久化 ----
@@ -99,22 +113,38 @@ class TaskStore:
         if not isinstance(data, list):
             self._quarantine_corrupt_file("任务文件格式错误：顶层内容必须是列表")
             return
+        seen_ids = set()
         for d in data:
             try:
-                self.tasks.append(Task.from_dict(d))
-            except (KeyError, TypeError):
+                task = Task.from_dict(d)
+            except (KeyError, TypeError, ValueError):
                 continue  # 跳过单条坏数据
+            if task.id in seen_ids:
+                continue  # 重复 id 会让 UI 字典互相覆盖,只留第一条
+            seen_ids.add(task.id)
+            self.tasks.append(task)
         self._normalize_tree()
 
     def save(self):
-        atomic_write_text(
-            self.path,
-            json.dumps(
-                [t.to_dict() for t in self.tasks],
-                ensure_ascii=False,
-                indent=2,
-            ),
-        )
+        # 写盘失败不能把 OSError 抛进 Qt 槽函数(会触发全局崩溃弹窗);
+        # 通过回调通知 UI 层提示,数据留在内存里继续可用。
+        try:
+            atomic_write_text(
+                self.path,
+                json.dumps(
+                    [t.to_dict() for t in self.tasks],
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+            )
+        except OSError as exc:
+            self.save_error = str(exc)
+            if self.on_save_error is not None:
+                self.on_save_error(self.save_error)
+        else:
+            self.save_error = None
+            if self.on_save_error is not None:
+                self.on_save_error(None)
 
     def _quarantine_corrupt_file(self, reason):
         """把损坏文件移走，避免后续保存覆盖唯一的可恢复副本。"""
@@ -376,13 +406,22 @@ class TaskStore:
         self.save()
 
     def _same_batch_descendants(self, task):
-        """跟父项同一批完成的子项;更早就完成的子项保持原状,不被连带恢复。"""
+        """跟父项同一批完成(或删除)的子项;更早单独完成/删除的保持原状。"""
         batch = []
         for child in self.descendants(task.id):
-            if not (child.completed or child.deleted):
-                continue
-            if task.completed_at is not None and child.completed_at is not None:
-                if child.completed_at < task.completed_at:
+            if task.deleted:
+                if not child.deleted:
+                    continue
+                if task.deleted_at is not None and child.deleted_at != task.deleted_at:
+                    continue
+            else:
+                # 单独删除的子项 completed_at 是 None,绝不能混进同批完成里复活
+                if not child.completed or child.deleted:
+                    continue
+                if (
+                    task.completed_at is not None
+                    and child.completed_at != task.completed_at
+                ):
                     continue
             batch.append(child)
         return batch
@@ -401,9 +440,8 @@ class TaskStore:
         return task
 
     def restore_many(self, task_ids):
+        """批量恢复选中的任务,并给选中的子项补上上级;未选中的兄弟项不动。"""
         ids = set(task_ids)
-        for task_id in list(ids):
-            ids.update(child.id for child in self.descendants(task_id))
         # 子项不能脱离上级:把它的上级也一起恢复,否则只能被提升成顶层
         for task_id in list(ids):
             task = self.get(task_id)

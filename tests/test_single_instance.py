@@ -6,6 +6,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import sys
 
+from pathlib import Path
+
 import pytest
 from PySide6.QtCore import QSysInfo
 from PySide6.QtWidgets import QApplication
@@ -16,6 +18,34 @@ from sticky_tasks.single_instance import InstanceChannel, SingleInstance
 @pytest.fixture
 def app():
     return QApplication.instance() or QApplication(sys.argv)
+
+
+def _notify_from_subprocess(app, tmp_path, attempts=4, wait_ms=400):
+    """在独立子进程里调 notify_existing(与真实双开一致,不互相抢同进程 GIL)。"""
+    import subprocess
+    import time
+
+    root = Path(__file__).resolve().parent.parent
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from PySide6.QtCore import QCoreApplication\n"
+        "from sticky_tasks.single_instance import InstanceChannel\n"
+        "app = QCoreApplication(sys.argv)\n"
+        f"ok = InstanceChannel(Path(sys.argv[1])).notify_existing(attempts={int(attempts)}, wait_ms={int(wait_ms)})\n"
+        "sys.exit(0 if ok else 1)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code, str(tmp_path)],
+        cwd=str(root),
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+    )
+    deadline = time.monotonic() + 10
+    while proc.poll() is None and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    assert proc.poll() is not None, "子进程唤醒调用超时未返回"
+    return proc.returncode == 0
 
 
 def _write_lock(path, pid, hostname):
@@ -76,8 +106,24 @@ def test_notify_wakes_hosted_instance(app, tmp_path):
     first.show_requested.connect(lambda: hits.append(1))
     assert first.host() is True
 
-    second = InstanceChannel(tmp_path)
-    assert second.notify_existing() is True
+    assert _notify_from_subprocess(app, tmp_path) is True
     for _ in range(50):
         app.processEvents()
     assert hits == [1]
+
+
+def test_notify_rejects_pipe_without_event_loop(app, tmp_path):
+    """管道还在监听但事件循环不处理连接(如退出卡在 aboutToQuit):不算唤醒成功。"""
+    from PySide6.QtNetwork import QLocalServer
+
+    name_owner = InstanceChannel(tmp_path)
+    server = QLocalServer()
+    QLocalServer.removeServer(name_owner._name)
+    assert server.listen(name_owner._name) is True
+    try:
+        second = InstanceChannel(tmp_path)
+        assert second.notify_existing(attempts=2, wait_ms=80) is False
+        # 跨进程客户端同样不能误判(对应真实第二个实例)
+        assert _notify_from_subprocess(app, tmp_path, attempts=1, wait_ms=150) is False
+    finally:
+        server.close()

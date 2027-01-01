@@ -36,8 +36,9 @@ def _mix(base: QColor, overlay: QColor, alpha: int) -> QColor:
 class Theme:
     """从用户设置派生的完整配色方案。
 
-    fixed_* 系列:软件自身标识(标题、已完成标签),不随用户自定义改变。
-    其余颜色:根据背景明暗自动派生,始终保持与背景可区分。
+    标题、底部标签、图标、分隔线等辅助色全部按背景与文字亮度自动派生,
+    保证浅色、深色或任意自定义背景上对比度都足够(不会出现浅色主题下
+    悬停变白看不清的情况)。
     """
 
     # ---- 用户可自定义 ----
@@ -47,9 +48,9 @@ class Theme:
     font_size: int = 13
     bg_opacity: int = 240  # 0~255
 
-    # ---- 固定(软件标识,不随自定义变) ----
-    fixed_title_color: QColor = field(default_factory=lambda: QColor("#9a9aa5"))
-    fixed_footer_color: QColor = field(default_factory=lambda: QColor("#8a8a94"))
+    # ---- 随主题派生的标识色(标题/底部栏) ----
+    fixed_title_color: QColor = field(init=False)
+    fixed_footer_color: QColor = field(init=False)
 
     # ---- 自动派生 ----
     sep_color: QColor = field(init=False)
@@ -67,29 +68,34 @@ class Theme:
 
     def _derive(self):
         bg = self.bg_color
+        txt = self.text_color
         lum = _luminance(bg)
         self.is_dark = lum < 128
+
+        # 标识色向文字色靠拢:保留"比正文弱一档"的层次感,同时随背景自动适配明暗
+        self.fixed_title_color = _mix(txt, bg, 100)
+        self.fixed_footer_color = _mix(txt, bg, 72)
 
         if self.is_dark:
             # 深色背景 → 用白色低透明度做线条/图标/高亮
             white = QColor(255, 255, 255)
-            self.sep_color = QColor(255, 255, 255, 10)
-            self.icon_color = _mix(bg, white, 110)
-            self.icon_hover_color = _mix(bg, white, 200)
-            self.highlight_color = QColor(255, 255, 255, 7)
-            self.scrollbar_color = QColor(255, 255, 255, 36)
-            self.scrollbar_hover_color = QColor(255, 255, 255, 58)
+            self.sep_color = QColor(255, 255, 255, 15)
+            self.icon_color = _mix(bg, white, 124)
+            self.icon_hover_color = _mix(bg, white, 218)
+            self.highlight_color = QColor(255, 255, 255, 14)
+            self.scrollbar_color = QColor(255, 255, 255, 40)
+            self.scrollbar_hover_color = QColor(255, 255, 255, 72)
             self.accent_color = QColor("#5ea0ff")
             self.edge_fade_color = QColor(bg.red(), bg.green(), bg.blue())
         else:
             # 浅色背景 → 用黑色低透明度
             black = QColor(0, 0, 0)
-            self.sep_color = QColor(0, 0, 0, 18)
-            self.icon_color = _mix(bg, black, 100)
-            self.icon_hover_color = _mix(bg, black, 180)
-            self.highlight_color = QColor(0, 0, 0, 10)
-            self.scrollbar_color = QColor(0, 0, 0, 40)
-            self.scrollbar_hover_color = QColor(0, 0, 0, 70)
+            self.sep_color = QColor(0, 0, 0, 16)
+            self.icon_color = _mix(bg, black, 118)
+            self.icon_hover_color = _mix(bg, black, 200)
+            self.highlight_color = QColor(0, 0, 0, 14)
+            self.scrollbar_color = QColor(0, 0, 0, 44)
+            self.scrollbar_hover_color = QColor(0, 0, 0, 84)
             self.accent_color = QColor("#2b7de9")
             self.edge_fade_color = QColor(bg.red(), bg.green(), bg.blue())
 

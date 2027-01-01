@@ -276,3 +276,188 @@ def test_update_check_runs_in_background(app, monkeypatch):
     assert shown                                  # 结果回来了
     assert window._update_btn.isEnabled() is True
     window.close()
+
+
+def test_preset_font_applies_even_if_not_installed(app):
+    """预设里指定的字体不在系统字体列表时也要生效;打字半途的字体仍不乱应用。"""
+    settings = AppSettings()
+    window = SettingsWindow(settings)
+    fake_font = "MyToDo-NoSuchFont-XYZ"
+
+    preset = {
+        "name": "测试", "bg": "#101820", "text": "#f0f0f0",
+        "font": fake_font, "size": 15, "opacity": 230,
+    }
+    window._apply_preset(preset)
+    assert settings.font_family == fake_font
+    assert settings.font_size == 15
+    assert settings.bg_color == "#101820"
+
+    # 字号微调时,字体框里未确认的半截文字不应覆盖当前字体
+    window._font_combo.setCurrentText("abc-not-a-font")
+    window._size_spin.setValue(17)
+    assert settings.font_size == 17
+    assert settings.font_family == fake_font
+
+
+def test_wait_for_background_tasks_stops_stuck_check(app, monkeypatch):
+    """检查更新卡在网络里时,退出收尾不能无限等:短时间强制终止且线程真正结束。"""
+    import time
+
+    from sticky_tasks import updater
+
+    def hang_forever(_version):
+        time.sleep(60)
+        return None
+
+    monkeypatch.setattr(updater, "check_for_update", hang_forever)
+    window = SettingsWindow(AppSettings())
+    window._check_update()
+    assert window._check_worker.isRunning() is True
+
+    started = time.monotonic()
+    window.wait_for_background_tasks()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 4.0
+    assert window._check_worker.isRunning() is False
+    window.close()
+
+
+def test_quit_during_download_aborts_without_running_installer(app, monkeypatch, tmp_path):
+    """下载更新途中退出:线程被收尾、临时目录清理,且绝不拉起安装脚本。"""
+    import time
+
+    from sticky_tasks import settings_dialog as sd
+
+    upd_dir = tmp_path / "MyToDo_update_test"
+    monkeypatch.setattr(
+        sd.updater, "make_update_dir",
+        lambda: (upd_dir.mkdir(exist_ok=True), upd_dir)[1],
+    )
+    from sticky_tasks.updater import UpdateCancelled
+
+    def blocked_download(url, dest_path, progress_cb=None, cancel_check=None):
+        while True:
+            if cancel_check is not None and cancel_check():
+                raise UpdateCancelled("cancelled")
+            time.sleep(0.02)
+
+    installs = []
+    monkeypatch.setattr(sd.updater, "download_asset", blocked_download)
+    monkeypatch.setattr(
+        sd.updater, "prepare_and_launch_update", lambda *a: installs.append(a),
+    )
+
+    window = SettingsWindow(AppSettings())
+    window._run_update({"version": "9.9.9", "asset_url": "https://example.invalid/a.exe"})
+    assert window._download_state is not None  # 非阻塞,立即返回
+
+    window.wait_for_background_tasks()  # 模拟 aboutToQuit
+    assert window._download_state is None
+    assert upd_dir.exists() is False
+
+    for _ in range(20):
+        app.processEvents()
+        time.sleep(0.01)
+    assert installs == []  # 迟到的信号也不能触发安装
+    window.close()
+
+
+def test_download_success_runs_prepare_and_launch_update(app, monkeypatch, tmp_path):
+    """下载正常完成仍走安装脚本并退出程序(确认非阻塞改造没破坏正常链路)。"""
+    import time
+    from pathlib import Path
+
+    from sticky_tasks import app_paths
+    from sticky_tasks import settings_dialog as sd
+
+    upd_dir = tmp_path / "MyToDo_update_ok"
+    monkeypatch.setattr(sd.updater, "make_update_dir",
+                        lambda: (upd_dir.mkdir(exist_ok=True), upd_dir)[1])
+    monkeypatch.setattr(app_paths, "software_dir", lambda: tmp_path)
+
+    def ok_download(url, dest_path, progress_cb=None, cancel_check=None):
+        Path(dest_path).write_bytes(b"MZ")
+        if progress_cb is not None:
+            progress_cb(2, 2)
+
+    launched = []
+    quits = []
+    monkeypatch.setattr(sd.updater, "download_asset", ok_download)
+    monkeypatch.setattr(sd.updater, "prepare_and_launch_update",
+                        lambda setup, install: launched.append((setup, install)))
+    monkeypatch.setattr(QApplication, "quit", lambda self: quits.append(1))
+
+    window = SettingsWindow(AppSettings())
+    window._run_update({"version": "1.4.0", "asset_url": "https://example.invalid/a.exe"})
+    deadline = time.monotonic() + 5
+    while launched == [] and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    for _ in range(10):
+        app.processEvents()
+
+    assert len(launched) == 1
+    assert str(launched[0][0]).endswith("MyToDo-Setup-v1.4.0.exe")
+    assert quits == [1]
+    assert window._download_state is None
+    window.close()
+
+
+# ---- 界面视觉改进回归 ----
+
+def test_preset_selection_ring_and_color_button_hex(app):
+    """预设色卡有明确的选中态;颜色按钮显示色卡图标与大写十六进制值。"""
+    from sticky_tasks.settings_dialog import PRESETS
+
+    settings = AppSettings()  # 默认预设是森林
+    window = SettingsWindow(settings)
+    selected = [chip._selected for chip in window._preset_chips]
+    forest_idx = next(i for i, p in enumerate(PRESETS) if p["name"] == "森林")
+    assert selected[forest_idx] is True
+    assert sum(selected) == 1
+    assert window._custom_preset_btn.isEnabled() is False
+
+    snow = next(p for p in PRESETS if p["name"] == "素白")
+    window._apply_preset(snow)
+    assert window._preset_chips[forest_idx]._selected is False
+    assert window._preset_chips[
+        next(i for i, p in enumerate(PRESETS) if p["name"] == "素白")
+    ]._selected is True
+    assert window._bg_btn.text() == "#F2F2F4"
+    assert not window._bg_btn.icon().isNull()
+    assert window._font_preview.font().pixelSize() == window._size_spin.value()
+
+    window._save_custom_preset()
+    assert window._custom_preset_btn.isEnabled() is True
+    assert window._custom_preset_btn._selected is True
+    window.close()
+
+
+def test_color_dialog_uses_self_contained_dark_style(app, monkeypatch):
+    """内置颜色选择器必须挂独立深色 QSS 并引用真实的箭头图片文件(非模态假 exec 检查)。"""
+    from pathlib import Path
+    from sticky_tasks.settings_dialog import COLOR_DIALOG_QSS
+
+    captured = []
+
+    def fake_exec(self):
+        captured.append(self)
+        return 0  # Rejected,不进入模态循环
+
+    monkeypatch.setattr(QColorDialog, "exec", fake_exec)
+    window = SettingsWindow(AppSettings())
+    window._pick_bg_color()
+    assert len(captured) == 1
+    dlg = captured[0]
+    qss = dlg.styleSheet()
+    assert qss.startswith(COLOR_DIALOG_QSS)
+    assert "image: url(" in qss
+    # QSS 引用的箭头 PNG 确实已生成到磁盘
+    urls = [part.split('")', 1)[0] for part in qss.split('image: url("')[1:]]
+    assert len(urls) == 2
+    for u in urls:
+        assert Path(u).is_file()
+    window.close()
+

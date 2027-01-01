@@ -25,5 +25,5 @@ def atomic_write_text(path: Path, text: str):
     finally:
         try:
             temp_path.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass

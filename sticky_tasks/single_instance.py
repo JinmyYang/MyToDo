@@ -6,6 +6,9 @@ from pathlib import Path
 from PySide6.QtCore import QLockFile, QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
+# 服务端处理连接时回写的确认字节:收到它才说明对端事件循环活着且在处理唤醒
+_WAKE_ACK = b"mytodo-wake-ack\n"
+
 
 class SingleInstance:
     """进程存活期间持有锁文件;进程退出(含崩溃)后锁自动释放。"""
@@ -83,24 +86,30 @@ class InstanceChannel(QObject):
         return self._server.listen(self._name)
 
     def notify_existing(self, attempts: int = 4, wait_ms: int = 400) -> bool:
-        """尽力唤起已有实例;连不上说明它正在退出、已无响应或是旧版本。
+        """尽力唤起已有实例;只有收到服务端确认回包才算唤醒成功。
 
-        只建立连接、不发送内容:唤醒语义由"连上"本身表达,避免
-        Windows 命名管道上"连上了但数据还没到"导致的丢失。
+        只判断"管道连得上"不够:进程卡在退出阶段时主事件循环已停,
+        命名管道仍能被系统接受连接,但再没人处理唤醒、窗口也叫不出来。
         多次重试是为了盖住对方"刚拿到锁、还没开始监听"的瞬间。
         """
         for _ in range(max(1, attempts)):
             sock = QLocalSocket()
             sock.connectToServer(self._name)
             if sock.waitForConnected(wait_ms):
-                sock.disconnectFromServer()
-                return True
+                if sock.waitForReadyRead(wait_ms) or sock.bytesAvailable() > 0:
+                    if _WAKE_ACK in bytes(sock.readAll()):
+                        sock.disconnectFromServer()
+                        return True
             sock.abort()
         return False
 
     def _on_connection(self) -> None:
         while self._server.hasPendingConnections():
             conn = self._server.nextPendingConnection()
+            # 断开后自动回收:正常由客户端收到确认字节后主动断开,异常则由对方退出触发
             conn.disconnected.connect(conn.deleteLater)
-            conn.disconnectFromServer()
+            # 写完并等字节进管道后保持连接:立刻 close 会让 Windows 客户端来不及读走回包
+            conn.write(_WAKE_ACK)
+            conn.flush()
+            conn.waitForBytesWritten(200)
             self.show_requested.emit()

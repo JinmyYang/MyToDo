@@ -13,7 +13,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QtMsgType, qInstallMessageHandler
+from PySide6.QtCore import QTimer, QtMsgType, QTranslator, qInstallMessageHandler
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -27,6 +27,7 @@ from sticky_tasks.main_window import MainWindow
 from sticky_tasks.single_instance import InstanceChannel, SingleInstance
 from sticky_tasks.task_store import TaskStore
 from sticky_tasks.tray import TrayManager
+from sticky_tasks.ui_chrome import ensure_app_chrome
 
 
 def _icon_file() -> "Path":
@@ -95,21 +96,58 @@ def _qt_message_handler(mode, context, message):
         _log(f"qt: {message}")
 
 
+def _install_qt_translator(app: QApplication, lang: str) -> None:
+    """中文界面加载 Qt 自带 qtbase_zh_CN 翻译包。
+
+    颜色选择器(非原生对话框)、QMessageBox 标准 Yes/No 按钮、进度框 Cancel
+    都是 Qt 内置控件自带的英文串,装上官方翻译包后才能显示中文。
+    """
+    if lang != "zh":
+        return
+    tr = QTranslator(app)
+    candidates = []
+    try:
+        from PySide6.QtCore import QLibraryInfo
+
+        candidates.append(str(QLibraryInfo.path(QLibraryInfo.TranslationsPath)))
+    except Exception:
+        pass
+    try:
+        import PySide6
+
+        candidates.append(str(Path(PySide6.__file__).resolve().parent / "translations"))
+    except Exception:
+        pass
+    for directory in candidates:
+        if tr.load("qtbase_zh_CN", directory):
+            app.installTranslator(tr)
+            app._mytodo_qt_translator = tr  # 必须持有引用,防止被 GC 卸载
+            return
+
+
 def _install_shell(window, force_show, first_run, attempts=0):
     """装上托盘后才决定是否摘掉任务栏按钮。
 
     顺序不可颠倒:按钮摘了、托盘又没装上,窗口就再也没有入口
-    (既没有任务栏按钮,也没有托盘图标)。
+    (既没有任务栏按钮,也没有托盘图标)。但正常启动(force_show)
+    也不能干等托盘:先亮出窗口保留任务栏按钮,后台再补装托盘;
+    只有 --tray 静默启动才安心在后台等 shell 就绪。
     """
     if QSystemTrayIcon.isSystemTrayAvailable():
-        window.attach_tray(TrayManager(window, QIcon(str(ICON_FILE))))
-        _log(f"tray attached (attempt {attempts})")
+        attached_now = window.tray is None
+        if attached_now:
+            window.attach_tray(TrayManager(window, QIcon(str(ICON_FILE))))
+            _log(f"tray attached (attempt {attempts})")
         if force_show:
-            window.show()
-        elif first_run:
+            if not window.isVisible():
+                window.show()
+        elif first_run and attached_now:
             # --tray 静默启动且是首次运行:给一次气泡说明图标在哪
             window.tray.notify(APP_NAME, t("tray.first_run_hint"))
         return
+    if force_show and not window.isVisible():
+        # 用户点了图标要窗口,先让窗口出现(此时还没摘任务栏按钮)
+        window.show()
     if attempts < 15:  # 登录初期 shell 可能还没就绪,最多等约 30 秒
         QTimer.singleShot(
             2000,
@@ -128,8 +166,11 @@ def main():
     app.setApplicationName(APP_NAME)
     # 主窗口可能始终不显示,生命周期由显式退出路径决定
     app.setQuitOnLastWindowClosed(False)
+    ensure_app_chrome(app)
     # 界面语言在构建任何窗口前确定(改语言后重启生效)
-    set_language(AppSettings.load(SETTINGS_FILE).language)
+    boot_settings = AppSettings.load(SETTINGS_FILE)
+    set_language(boot_settings.language)
+    _install_qt_translator(app, boot_settings.language)
     if ICON_FILE.exists():
         app.setWindowIcon(QIcon(str(ICON_FILE)))
     # 自启开着就顺手把启动命令里的路径改对(用户换过安装目录也能自愈)

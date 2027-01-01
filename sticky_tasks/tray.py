@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from . import APP_NAME
 from .i18n import t
+from .ui_chrome import dark_menu_qss
 
 
 class TrayManager:
@@ -23,6 +24,7 @@ class TrayManager:
         # 必须留成员引用:setContextMenu 不接管 QMenu 的所有权,
         # 用局部变量会被 Python 回收,表现是右键无反应且不报错。
         self.menu = QMenu()
+        self.menu.setStyleSheet(dark_menu_qss())
         self.menu.addAction(t("tray.toggle"), self.toggle)
         self.menu.addAction(t("main.settings_tooltip"), window.open_settings)
         self.menu.addSeparator()

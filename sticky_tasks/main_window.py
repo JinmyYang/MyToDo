@@ -18,14 +18,16 @@ from PySide6.QtGui import (
 )
 
 from . import APP_NAME
+from . import dialogs
 from .i18n import t
 from .task_store import TaskStore
 from .task_item import TaskItem
 from .completed_panel import CompletedPanel
 from .app_paths import SETTINGS_FILE
-from .app_settings import AppSettings, Theme
+from .app_settings import AppSettings, Theme, _mix
 from .settings_dialog import SettingsWindow
 from .history_window import HistoryWindow
+from .ui_chrome import build_menu_qss, ensure_app_chrome
 
 if sys.platform == "win32":
     import ctypes
@@ -84,15 +86,15 @@ def build_qss(t: Theme) -> str:
 QFrame#container {{
     background: rgba({bg.red()}, {bg.green()}, {bg.blue()}, {op});
     border: none;
-    border-radius: 8px;
+    border-radius: 10px;
 }}
 QFrame#sectionSep {{
     background: rgba({sep.red()}, {sep.green()}, {sep.blue()}, {sep.alpha()});
     border: none;
     max-height: 1px;
 }}
-QLabel {{ color: {txt.name()}; font-size: {t.font_size}px; font-family: "{t.font_family}"; }}
-QStackedWidget#taskStack {{ background: transparent; }}
+QLabel {{ color: {txt.name()}; font-size: {t.font_size}px; font-family: "{t.font_family}"; background: transparent; }}
+QStackedWidget#taskStack {{ background: transparent; border: none; }}
 QLabel#taskText {{
     background: transparent;
     border: none;
@@ -102,67 +104,61 @@ QLabel#taskText {{
     padding: 0px;
 }}
 QPlainTextEdit#taskEdit {{
-    background: rgba({hl.red()},{hl.green()},{hl.blue()},12);
-    border: 1px solid rgba({acc.red()}, {acc.green()}, {acc.blue()}, 140);
-    border-radius: 8px;
+    background: transparent;
+    border: none;
     color: {txt.name()};
     font-size: {t.font_size}px;
     font-family: "{t.font_family}";
-    padding: 5px 7px;
+    padding: 0px;
+    selection-background-color: rgba({acc.red()}, {acc.green()}, {acc.blue()}, 90);
+    selection-color: {txt.name()};
 }}
 QLabel#titleLabel {{
     color: {t.fixed_title_color.name()};
     font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 2.5px;
-    font-family: "Segoe UI Variable";
+    font-weight: 600;
+    letter-spacing: 1.8px;
+    font-family: "Segoe UI", "Microsoft YaHei UI";
+    background: transparent;
 }}
 QPushButton {{ color: {txt.name()}; background: transparent; border: none; }}
 QPushButton#inlineAddBtn {{
-    color: rgba({ico.red()}, {ico.green()}, {ico.blue()}, 215);
     background: transparent;
     border: none;
-    border-radius: 9px;
-    font-size: 20px;
-    font-weight: 600;
-    text-align: left;
-    padding: 5px 0 5px 16px;
-}}
-QPushButton#inlineAddBtn:hover {{
-    color: {acc.name()};
-    background: rgba({hl.red()}, {hl.green()}, {hl.blue()}, {hl.alpha()});
 }}
 QPushButton#footerBtn {{
     color: {t.fixed_footer_color.name()};
-    font-family: "Microsoft YaHei UI";
+    font-family: "{t.font_family}";
     text-align: left;
     border: none;
-    padding: 9px 0 10px 14px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 1px;
+    background: transparent;
+    padding: 0 0 0 14px;
+    font-size: 12px;
+    font-weight: 500;
 }}
-QPushButton#footerBtn:hover {{ color: #d0d0d8; }}
+QPushButton#footerBtn:hover {{ color: {txt.name()}; }}
 QPushButton#settingsBtn {{
     background: transparent;
     border: none;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 4px;
 }}
 QPushButton#settingsBtn:hover {{
-    background: rgba({hl.red()}, {hl.green()}, {hl.blue()}, {hl.alpha() + 4});
+    background: rgba({hl.red()}, {hl.green()}, {hl.blue()}, {hl.alpha() + 8});
 }}
 QFrame#footerBar {{
     border-top: 1px solid rgba({sep.red()}, {sep.green()}, {sep.blue()}, {sep.alpha()});
     background: transparent;
+    min-height: 38px;
 }}
 QScrollArea#listScroll {{ border: none; background: transparent; }}
 QScrollArea#listScroll viewport {{ background: transparent; }}
 QWidget#listWidget {{ background: transparent; }}
 QLabel#emptyHint {{
-    color: rgba({ico.red()}, {ico.green()}, {ico.blue()}, 110);
-    font-size: 11px;
-    padding: 6px 16px 0 16px;
+    color: rgba({ico.red()}, {ico.green()}, {ico.blue()}, 165);
+    font-size: 12px;
+    background: transparent;
+    padding: 2px 16px 4px 40px;
 }}
 QScrollBar:vertical {{ background: transparent; width: 9px; margin: 6px 0; }}
 QScrollBar::handle:vertical {{
@@ -180,6 +176,23 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 """
 
+
+def _main_menu_qss(t: Theme) -> str:
+    """主窗口内的右键/顶栏菜单配色:与便签主题协调,底色实心保证可读。"""
+    bg = _mix(t.bg_color, QColor("#262830") if t.is_dark else QColor("#f4f5f9"), 150)
+    fg = t.text_color
+    acc = t.accent_color
+    ico = t.icon_color
+    return build_menu_qss(
+        bg=bg.name(),
+        fg=fg.name(),
+        border=f"rgba({ico.red()},{ico.green()},{ico.blue()},40)",
+        hover_bg=f"rgba({acc.red()},{acc.green()},{acc.blue()},{56 if t.is_dark else 40})",
+        hover_fg="#ffffff" if t.is_dark else fg.name(),
+        sep=f"rgba({ico.red()},{ico.green()},{ico.blue()},26)",
+        disabled_fg=t.fixed_title_color.name(),
+    )
+
 EDGE = 10           # 边 resize 检测宽度(匹配 8px 外边距)
 CORNER = 14         # 角 resize 检测范围(缩小避免与右下角设置按钮重叠)
 MIN_W, MIN_H = 220, 200
@@ -195,20 +208,105 @@ def _on_segment(a: QPointF, b: QPointF, dist: float) -> QPointF:
     return QPointF(a.x() + dx / length * dist, a.y() + dy / length * dist)
 
 
+class _HeaderIconButton(QWidget):
+    """顶栏图标按钮基类:统一悬停圆角底、激活态浅蓝徽标和按压反馈。"""
+
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._color = QColor("#8e9099")
+        self._hover_color = QColor("#d0d0d8")
+        self._accent = QColor("#5ea0ff")
+        self._hl_alpha = 22
+        self._hovered = False
+        self._pressed = False
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def set_theme(self, theme: Theme):
+        self._color = theme.icon_color
+        self._hover_color = theme.icon_hover_color
+        self._accent = theme.accent_color
+        self._hl_alpha = theme.highlight_color.alpha()
+        self.update()
+
+    def _is_active(self):
+        return False
+
+    def _state_value(self):
+        return self._is_active()
+
+    def _sync_tooltip(self):
+        pass
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        active = self._is_active()
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if active or self._hovered:
+            if active:
+                alpha = 62 if (self._hovered or self._pressed) else 34
+                bg = QColor(self._accent.red(), self._accent.green(), self._accent.blue(), alpha)
+            else:
+                alpha = min(255, self._hl_alpha + (18 if self._pressed else 12))
+                base = self._color
+                bg = QColor(base.red(), base.green(), base.blue(), alpha)
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(r, 8, 8)
+        if active:
+            color = self._accent
+        elif self._hovered:
+            color = self._hover_color
+        else:
+            color = self._color
+        self._paint_icon(p, self.width() / 2.0, self.height() / 2.0, color, active)
+        p.end()
+
+    def _paint_icon(self, p, cx, cy, color, active):
+        raise NotImplementedError
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._pressed = True
+            self.toggled.emit(not self._state_value())
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
 
 
-class LockButton(QWidget):
+class LockButton(_HeaderIconButton):
     toggled = Signal(bool)
 
     def __init__(self, locked=False, parent=None):
         super().__init__(parent)
         self._locked = locked
-        self._color = QColor("#8e9099")
         self._sync_tooltip()
 
-    def set_theme(self, theme: Theme):
-        self._color = theme.icon_color
-        self.update()
+    def _is_active(self):
+        return self._locked
+
+    def _state_value(self):
+        return self._locked
 
     def set_locked(self, locked):
         self._locked = locked
@@ -219,60 +317,54 @@ class LockButton(QWidget):
         action = t("main.lock_action_on") if self._locked else t("main.lock_action_off")
         self.setToolTip(t("main.lock_tooltip", action=action))
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        locked = self._locked
-        color = self._color
-        pen = QPen(color, 1.7)
+    def _paint_icon(self, p, cx, cy, color, active):
+        pen = QPen(color, 1.6)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
+        top = cy - 1.0
+        # 锁体
+        body = QRectF(cx - 7.0, top, 14.0, 10.5)
+        if active:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(color.red(), color.green(), color.blue(), 44))
+            p.drawRoundedRect(body, 2.8, 2.8)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(body, 2.8, 2.8)
 
-        # 锁体:两态位置、尺寸完全一致
-        body = QRectF(6.5, 14.0, 15.0, 10.5)
-        p.drawRoundedRect(body, 2.5, 2.5)
+        # 锁梁:锁上=双腿扣在锁体上;开锁=左腿固定在锁体,右端短一截悬在半空
+        arc_rect = QRectF(cx - 4.0, top - 7.0, 8.0, 8.0)
+        shackle = QPainterPath()
+        shackle.moveTo(cx - 4.0, top)
+        shackle.lineTo(cx - 4.0, top - 3.0)
+        shackle.arcTo(arc_rect, 180.0, -180.0 if not active else -140.0)
+        if not active:
+            shackle.lineTo(cx + 4.0, top)
+        p.drawPath(shackle)
 
         # 锁孔:圆点 + 短竖槽
         p.setPen(Qt.NoPen)
         p.setBrush(color)
-        p.drawEllipse(QPointF(14.0, 18.3), 1.4, 1.4)
-        p.setBrush(Qt.NoBrush)
-        p.setPen(pen)
-        p.drawLine(QPointF(14.0, 20.1), QPointF(14.0, 21.8))
+        ky = top + 3.6
+        p.drawEllipse(QPointF(cx, ky), 1.3, 1.3)
+        p.setPen(QPen(color, 1.5, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(cx, ky + 0.8), QPointF(cx, ky + 2.7))
 
-        # 锁梁:锁上=居中扣在锁体上;开锁=整体向右平移错开锁体。
-        # (真实挂锁是锁梁绕腿轴前后甩开的三维动作,二维图标画不出深度旋转,
-        #  用左右平移来表现这个"甩出"——锁梁错开锁体即表示已开。)
-        shift = 0.0 if locked else 5.0
-        shackle = QPainterPath()
-        shackle.moveTo(10.0 + shift, 14.0)
-        shackle.lineTo(10.0 + shift, 10.2)
-        shackle.arcTo(QRectF(10.0 + shift, 6.2, 8.0, 8.0), 180.0, -180.0)
-        shackle.lineTo(18.0 + shift, 14.0)
-        p.drawPath(shackle)
-        p.end()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.toggled.emit(not self._locked)
-
-class PinButton(QWidget):
+class PinButton(_HeaderIconButton):
     """图钉按钮:置顶/取消置顶。置顶态竖立并高亮,未置顶倾斜置灰。"""
     toggled = Signal(bool)
 
     def __init__(self, pinned=False, parent=None):
         super().__init__(parent)
         self._pinned = pinned
-        self._color = QColor("#8e9099")
-        self._accent = QColor("#5ea0ff")
         self._sync_tooltip()
 
-    def set_theme(self, theme: Theme):
-        self._color = theme.icon_color
-        self._accent = theme.accent_color
-        self.update()
+    def _is_active(self):
+        return self._pinned
+
+    def _state_value(self):
+        return self._pinned
 
     def set_pinned(self, pinned):
         self._pinned = pinned
@@ -284,55 +376,46 @@ class PinButton(QWidget):
             t("main.pin_tooltip_on") if self._pinned else t("main.pin_tooltip_off"),
         )
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        color = self._accent if self._pinned else self._color
-        pen = QPen(color, 1.7)
+    def _paint_icon(self, p, cx, cy, color, active):
+        p.save()
+        p.translate(cx, cy - 0.5)
+        if not active:
+            p.rotate(40.0)  # 未置顶时倾斜,像随手搁着;置顶后端正钉住
+        pen = QPen(color, 1.6)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.save()
-        p.translate(14.0, 14.0)
-        if not self._pinned:
-            p.rotate(45.0)  # 未置顶时图钉倾斜,表示"未钉住"
-        # 图钉头:上方小倒三角 + 下方大正三角,两角在交接处大幅重叠。
-        # 沿融合后的外轮廓一笔画出,重叠区不显示内部轮廓:
-        # (±1.47,-2.1) 是两个三角形侧边的交点,小三角尖角深伸至大三角近底部。
-        head = QPainterPath()
-        head.moveTo(-3.2, -7.5)
-        head.lineTo(3.2, -7.5)
-        head.lineTo(1.47, -2.1)    # 小三角右缘下行至重叠交点
-        head.lineTo(5.2, 4.0)      # 接大三角右缘下行至底角
-        head.lineTo(-5.2, 4.0)
-        head.lineTo(-1.47, -2.1)   # 大三角左缘上行至重叠交点
-        head.closeSubpath()        # 闭合回起点(小三角左缘)
-        p.drawPath(head)
-        p.drawLine(QPointF(0.0, 4.0), QPointF(0.0, 8.5))
+        # 图钉主体:顶盖横线 + 略外扩的梯形钉身 + 底边 + 针尖
+        body = QPainterPath()
+        body.moveTo(-3.0, -6.4)
+        body.lineTo(-2.4, -2.4)
+        body.lineTo(-5.2, 2.0)
+        body.lineTo(5.2, 2.0)
+        body.lineTo(2.4, -2.4)
+        body.lineTo(3.0, -6.4)
+        body.closeSubpath()
+        if active:
+            p.fillPath(body, QColor(color.red(), color.green(), color.blue(), 56))
+        p.drawPath(body)
+        p.drawLine(QPointF(-4.8, -6.4), QPointF(4.8, -6.4))
+        p.drawLine(QPointF(0.0, 2.0), QPointF(0.0, 7.8))
         p.restore()
-        p.end()
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.toggled.emit(not self._pinned)
 
 
-class EyeButton(QWidget):
+class EyeButton(_HeaderIconButton):
     """眼睛按钮:一键隐藏/显示任务文本。隐藏态加斜线并高亮。"""
     toggled = Signal(bool)
 
     def __init__(self, hidden=False, parent=None):
         super().__init__(parent)
         self._hidden = hidden
-        self._color = QColor("#8e9099")
-        self._accent = QColor("#5ea0ff")
         self._sync_tooltip()
 
-    def set_theme(self, theme: Theme):
-        self._color = theme.icon_color
-        self._accent = theme.accent_color
-        self.update()
+    def _is_active(self):
+        return self._hidden
+
+    def _state_value(self):
+        return self._hidden
 
     def set_hidden(self, hidden):
         self._hidden = hidden
@@ -344,48 +427,125 @@ class EyeButton(QWidget):
             t("main.eye_tooltip_on") if self._hidden else t("main.eye_tooltip_off"),
         )
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        color = self._accent if self._hidden else self._color
-        pen = QPen(color, 1.7)
+    def _paint_icon(self, p, cx, cy, color, active):
+        pen = QPen(color, 1.6)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
-        # 眼眶:上下两段弧线围成眼形
+        # 眼眶
         eye = QPainterPath()
-        eye.moveTo(6.2, 14.0)
-        eye.quadTo(14.0, 6.8, 21.8, 14.0)
-        eye.quadTo(14.0, 21.2, 6.2, 14.0)
+        eye.moveTo(cx - 8.0, cy)
+        eye.quadTo(cx, cy - 7.2, cx + 8.0, cy)
+        eye.quadTo(cx, cy + 7.2, cx - 8.0, cy)
+        eye.closeSubpath()
         p.drawPath(eye)
-        # 眼珠
+        # 眼珠(隐藏态不画实心瞳孔,由斜线表达"看不见",更干净)
+        if not active:
+            p.setPen(Qt.NoPen)
+            p.setBrush(color)
+            p.drawEllipse(QPointF(cx, cy), 2.5, 2.5)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen)
+        else:
+            p.drawLine(QPointF(cx - 7.2, cy + 6.6), QPointF(cx + 7.2, cy - 6.6))
+
+
+class _BrandDot(QWidget):
+    """标题前的小点缀:一枚随强调色变化的圆点,给素色便签一点识别度。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(8, 8)
+        self._color = QColor("#5ea0ff")
+
+    def set_theme(self, theme: Theme):
+        self._color = theme.accent_color
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(color)
-        p.drawEllipse(QPointF(14.0, 14.0), 2.3, 2.3)
-        p.setBrush(Qt.NoBrush)
-        p.setPen(pen)
-        if self._hidden:
-            # 斜线划过眼睛表示"已隐藏"
-            p.drawLine(QPointF(7.0, 20.5), QPointF(21.0, 7.5))
+        p.setBrush(self._color)
+        p.drawEllipse(QPointF(4.0, 4.0), 2.6, 2.6)
         p.end()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.toggled.emit(not self._hidden)
+
+class _InlineAddButton(QPushButton):
+    """列表底部的行内「新建任务」行:+ 对齐圆点列,文字对齐任务文字列。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._theme = None
+        self._hovered = False
+        self.setMouseTracking(True)
+
+    def set_theme(self, theme: Theme):
+        self._theme = theme
+        self.update()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        theme = self._theme
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        hl = theme.highlight_color if theme is not None else QColor(255, 255, 255, 14)
+        ico = theme.icon_color if theme is not None else QColor("#8e9099")
+        acc = theme.accent_color if theme is not None else QColor("#5ea0ff")
+        family = theme.font_family if theme is not None else self.font().family()
+        size = theme.font_size if theme is not None else 13
+
+        if self._hovered:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(hl.red(), hl.green(), hl.blue(), hl.alpha() + 8))
+            p.drawRoundedRect(QRectF(4.5, 2.0, w - 9.0, h - 3.5), 8, 8)
+
+        fg = acc if self._hovered else ico
+        pen = QPen(fg, 1.7)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        cx, cy, r = 21.0, h / 2.0, 4.8  # x=21 与上方圆点中心(12+18/2)对齐
+        p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy))
+        p.drawLine(QPointF(cx, cy - r), QPointF(cx, cy + r))
+
+        font = QFont(family)
+        font.setPixelSize(max(11, size - 1))
+        p.setFont(font)
+        p.setPen(QPen(acc if self._hovered else ico))
+        p.drawText(
+            QRectF(40.0, 0.0, max(0, w - 48.0), h),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            self.text(),
+        )
+        p.end()
+
 
 class HeaderBar(QFrame):
-    """上方栏:标题、锁头、空白拖动区域及右键菜单。"""
+    """上方栏:标题、图钉、眼睛、锁头、空白拖动区域及右键菜单。"""
 
     def __init__(self, window):
         super().__init__()
         self._window = window
 
         hl = QHBoxLayout(self)
-        hl.setContentsMargins(16, 6, 12, 6)
+        hl.setContentsMargins(16, 6, 10, 6)
         hl.setSpacing(7)
         # 固定高度:锁头隐藏(锁定+鼠标移出)时顶部栏不塌缩
         self.setFixedHeight(6 + 28 + 6)
+
+        self.brand_dot = _BrandDot(self)
+        hl.addWidget(self.brand_dot)
 
         self.title_label = QLabel("JUST DO IT.")
         self.title_label.setObjectName("titleLabel")
@@ -422,6 +582,7 @@ class HeaderBar(QFrame):
 class MainWindow(QWidget):
     def __init__(self, store: TaskStore, settings_path: Path = None):
         super().__init__()
+        ensure_app_chrome(QApplication.instance())
         self.store = store
         self._settings_path = settings_path or SETTINGS_FILE
         self.settings = AppSettings.load(self._settings_path)
@@ -445,6 +606,8 @@ class MainWindow(QWidget):
         self._edge_watch_ready = False
         self._cursor_overriding = False  # 是否已压入应用级 resize 光标
         self._settings_dirty = False
+        self._save_error_shown = False
+        self.store.on_save_error = self._on_save_error
         self._settings_save_timer = QTimer(self)
         self._settings_save_timer.setSingleShot(True)
         self._settings_save_timer.setInterval(180)
@@ -475,6 +638,7 @@ class MainWindow(QWidget):
         self.container = QFrame()
         self.container.setObjectName("container")
         self.container.setStyleSheet(build_qss(self.theme))
+        self.setStyleSheet(_main_menu_qss(self.theme))
         # 容器内固定箭头光标,避免被窗口边缘的 resize 光标继承
         self.container.setCursor(QCursor(Qt.ArrowCursor))
         outer.addWidget(self.container)
@@ -509,8 +673,9 @@ class MainWindow(QWidget):
         self.list_layout.setAlignment(Qt.AlignTop)
 
         # ---- 行内加号:放进列表里,始终紧跟最后一个任务 ----
-        self._inline_add_btn = QPushButton("+")
+        self._inline_add_btn = _InlineAddButton()
         self._inline_add_btn.setObjectName("inlineAddBtn")
+        self._inline_add_btn.setText(t("main.new_task_inline"))
         self._inline_add_btn.setFixedHeight(36)
         self._inline_add_btn.setCursor(QCursor(Qt.PointingHandCursor))
         self._inline_add_btn.setFocusPolicy(Qt.NoFocus)
@@ -532,8 +697,8 @@ class MainWindow(QWidget):
         self.footer_bar = QFrame()
         self.footer_bar.setObjectName("footerBar")
         footer_layout = QHBoxLayout(self.footer_bar)
-        footer_layout.setContentsMargins(0, 0, 6, 0)
-        footer_layout.setSpacing(0)
+        footer_layout.setContentsMargins(0, 0, 10, 0)
+        footer_layout.setSpacing(6)
 
         self.footer_btn = QPushButton(t("main.completed_count", n=0))
         self.footer_btn.setObjectName("footerBtn")
@@ -567,6 +732,9 @@ class MainWindow(QWidget):
 
         self.load_tasks()
         self._restore_window_geometry()
+        # 首次显示就按当前主题刷新所有手绘图标/按钮(否则换非默认主题后
+        # 顶栏锁头、图钉、眼睛仍停留在写死的默认灰色,直到用户改一次设置)
+        self.apply_theme()
 
         self._new_shortcut = QShortcut(QKeySequence("Ctrl+N"), self)
         self._new_shortcut.activated.connect(self.add_task)
@@ -599,6 +767,15 @@ class MainWindow(QWidget):
             elif et == QEvent.Leave:
                 self.footer_btn.setIcon(
                     QIcon(self._chevron_pixmap(self._chevron_dir(), color=self.theme.icon_color)))
+                return False
+        if obj is self.settings_btn:
+            if et == QEvent.Enter:
+                self.settings_btn.setIcon(
+                    QIcon(self._gear_pixmap(color=self.theme.icon_hover_color)))
+                return False
+            elif et == QEvent.Leave:
+                self.settings_btn.setIcon(
+                    QIcon(self._gear_pixmap(color=self.theme.icon_color)))
                 return False
         if et == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
             pos = self.mapFromGlobal(event.globalPosition().toPoint())
@@ -637,6 +814,15 @@ class MainWindow(QWidget):
             return
         p = QPainter(self)
         p.drawPixmap(0, 0, self._edge_fade_pixmap())
+        # 沿容器外沿补一圈极细描边:低透明度便签放在纯白壁纸上也有干净边界
+        strength = min(1.0, self.theme.bg_opacity / 180.0)
+        alpha = int((28 if self.theme.is_dark else 24) * strength)
+        if alpha > 0:
+            base = 255 if self.theme.is_dark else 0
+            cr = QRectF(self.container.geometry()).adjusted(0.5, 0.5, -0.5, -0.5)
+            p.setPen(QPen(QColor(base, base, base, alpha), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(cr, 9.5, 9.5)
         p.end()
 
     def _screen_dpr(self):
@@ -673,21 +859,23 @@ class MainWindow(QWidget):
         从容器边缘向外画多层同心圆角矩形的"环带"(外扩矩形减去容器矩形),
         越往外 alpha 越低,形成背景色→透明的柔和过渡。
         环带画法保证容器内部不被叠加任何颜色,透明度与滑杆值一致。
+        阴影统一用低透明度的深中性色,避免浅色主题在壁纸上晕出一圈白雾。
         """
         cr = QRectF(self.container.geometry())
-        radius = 8.0
+        radius = 10.0
         fade = 7.0       # 虚化区域宽度(略小于 8px 外边距)
         layers = 14
-        base = self.theme.edge_fade_color
+        base = QColor(8, 10, 16) if self.theme.is_dark else QColor(20, 24, 36)
         # 羽化强度随背景透明度等比缩放:低透明度时不再残留一圈可见薄雾
         fade_strength = self.theme.bg_opacity / 255.0
+        peak = 52 if self.theme.is_dark else 40
         p.setPen(Qt.NoPen)
         inner = QPainterPath()
         inner.addRoundedRect(cr, radius, radius)
         for i in range(layers, 0, -1):
             expand = fade * i / layers
             # 越贴近容器边缘越不透明,最外层趋近全透明
-            alpha = int(56 * fade_strength * (1.0 - (i - 1) / layers))
+            alpha = int(peak * fade_strength * (1.0 - (i - 1) / layers))
             rect = cr.adjusted(-expand, -expand, expand, expand)
             r = radius + expand
             ring = QPainterPath()
@@ -721,6 +909,8 @@ class MainWindow(QWidget):
         item = TaskItem(task)
         item.set_theme(self.theme)
         item.set_text_hidden(self._text_hidden)
+        if self._locked:
+            item.set_locked(True)
         item.completed.connect(self.on_complete)
         item.text_changed.connect(self.on_text_changed)
         item.delete_requested.connect(self.on_delete)
@@ -778,6 +968,25 @@ class MainWindow(QWidget):
                 task.collapsed,
             )
             item.setVisible(not (parent is not None and parent.collapsed))
+
+        collapsed_parents = {
+            task.parent_id for task in tasks
+            if task.parent_id and self.store.get(task.parent_id) is not None
+            and self.store.get(task.parent_id).collapsed
+        }
+        visible_tasks = [t for t in tasks if t.parent_id not in collapsed_parents]
+        for task in tasks:
+            self._active_items[task.id]._show_separator = False
+        for i, task in enumerate(visible_tasks):
+            # 分割线画在每组最后一个可见行底部:子项展开时移到末位子项下,
+            # 折叠时自然回到父项下,避免线夹在父项和它自己的子项中间。
+            is_last_of_group = (
+                i + 1 == len(visible_tasks) or not visible_tasks[i + 1].parent_id
+            )
+            item = self._active_items[task.id]
+            item._show_separator = is_last_of_group
+            item.update()
+        self.list_layout.invalidate()
         self.list_layout.activate()
         self._update_empty_hint()
 
@@ -829,6 +1038,18 @@ class MainWindow(QWidget):
 
     def on_text_changed(self, task_id, text):
         self.store.update_text(task_id, text)
+
+    def _on_save_error(self, message):
+        """写盘失败时提示一次(不抛异常触发崩溃框);恢复成功后重置,便于再提示。"""
+        if not message:
+            self._save_error_shown = False
+            return
+        if self._save_error_shown:
+            return
+        self._save_error_shown = True
+        dialogs.warning(
+            self, t("app.data_warning"), t("app.save_failed", error=message),
+        )
 
     # ---- 层级操作 ----
     def on_toggle_collapse(self, task_id):
@@ -902,10 +1123,11 @@ class MainWindow(QWidget):
         return [(item.task.id, item.level) for item in self._ordered_task_items()]
 
     def _drop_slot(self, items, block, pointer_y):
-        """算出插入位置:(插到哪一行之前, 新层级);None 表示插到末尾。
+        """算出插入位置:(插到哪一行之前, 新层级);anchor 为 None 表示插到末尾。
 
-        层级跟随插入点下面那一行——落在子项区就变成那一组的子项,
-        落在顶层行之间就是顶层,末尾跟随最后一行的层级。
+        层级规则:插入点旁边是子项行时归入该组,夹在两个顶层行之间才是顶层。
+        若插入槽位相对其它可见行没动(原地附近晃动),保持当前层级不变——
+        避免唯一子项只被拖动几像素就被当成顶层任务拉出分组。
         """
         visible = [item for item in items if item not in block and item.isVisible()]
         boundary = len(visible)
@@ -913,18 +1135,32 @@ class MainWindow(QWidget):
             if pointer_y < item.geometry().center().y():
                 boundary = index
                 break
-        if boundary < len(visible):
-            anchor = visible[boundary]
-            level = 1 if anchor.task.parent_id else 0
-        elif visible:
-            anchor = None
-            level = 1 if visible[-1].task.parent_id else 0
+        anchor = visible[boundary] if boundary < len(visible) else None
+
+        last_block_at = max(items.index(widget) for widget in block)
+        current_next = next(
+            (item for item in visible if items.index(item) > last_block_at),
+            None,
+        )
+        if anchor is current_next:
+            return anchor, block[0].level
+
+        prev = visible[boundary - 1] if boundary > 0 else None
+        if prev is None:
+            level = 0
+        elif prev.level == 1:
+            # 插在某个子项下面:仍属这一组的子项区(含组末尾)
+            level = 1
+        elif anchor is not None and anchor.level == 1:
+            # 紧贴父项标题下面、第一个子项上面:归入这一组
+            level = 1
         else:
-            anchor, level = None, 0
-        # 带子项的块只能在顶层移动:落到子项区就改插到该组之前(或列表末尾)
+            level = 0
+
+        # 带子项的块只能在顶层移动:落到子项区就插到该组之前(或列表末尾)
         if level > 0 and len(block) > 1:
             level = 0
-            if anchor is not None:
+            if anchor is not None and anchor.level == 1:
                 group_id = anchor.task.parent_id
                 anchor = next(
                     (item for item in visible if item.task.id == group_id), None
@@ -1136,10 +1372,10 @@ class MainWindow(QWidget):
         return pm
 
     def _gear_pixmap(self, size=16, color=None):
-        """画设置图标:凹边削角螺母造型 + 中心小圆孔(定稿 nut3_B)。
+        """画设置图标:凹边削角六边形螺母 + 中心圆孔,DPR 高清渲染。
 
-        尖头六边形(上下为角),每条边用二次贝塞尔曲线向中心内凹,
-        六个角各削去一小段平面,细线条 + 小圆孔。
+        沿用原来的六边形螺母造型(上下为角、六条边微内凹、六个角削出小平面),
+        线宽与圆孔比例调到和顶栏锁/钉/眼睛图标一致的视觉粗细。
         """
         if color is None:
             color = self.theme.icon_color
@@ -1151,11 +1387,10 @@ class MainWindow(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         cx = cy = size / 2.0
         center = QPointF(cx, cy)
-        hex_r = size * 0.44          # 顶点半径
-        stroke_w = max(1.0, size * 0.085)  # 细线条
-        chamfer = size * 0.10        # 削角长度
-        depth = size * 0.12          # 边中点向中心内凹的深度
-        # 尖头六边形顶点(上下为角)
+        hex_r = size * 0.43
+        stroke_w = max(1.2, size * 0.094)  # 16px 图标下约 1.5px,与顶栏图标一致
+        chamfer = size * 0.095
+        depth = size * 0.11
         verts = [
             QPointF(
                 cx + math.cos(math.radians(90 + i * 60)) * hex_r,
@@ -1169,10 +1404,8 @@ class MainWindow(QWidget):
             a = verts[i]
             b = verts[(i + 1) % 6]
             nxt = verts[(i + 2) % 6]
-            # 边 a→b 的内凹曲线:控制点 = 边中点向中心拉 depth
             mid = QPointF((a.x() + b.x()) / 2, (a.y() + b.y()) / 2)
             path.quadTo(_on_segment(mid, center, depth), _on_segment(b, a, chamfer))
-            # 顶点 b 的削角小平面(微圆角由 RoundJoin 提供)
             path.lineTo(_on_segment(b, nxt, chamfer))
         path.closeSubpath()
         pen = QPen(color, stroke_w)
@@ -1181,8 +1414,7 @@ class MainWindow(QWidget):
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)
-        # 中心小圆孔
-        p.drawEllipse(center, size * 0.11, size * 0.11)
+        p.drawEllipse(center, size * 0.115, size * 0.115)
         p.end()
         return pm
 
@@ -1215,6 +1447,7 @@ class MainWindow(QWidget):
             self._place_floating(win)
         win.refresh()
         win.set_text_hidden(self._text_hidden)
+        win.set_locked(self._locked)
         win.show()
         win.raise_()
         win.activateWindow()
@@ -1260,7 +1493,11 @@ class MainWindow(QWidget):
         if not self._settings_dirty:
             return
         self._settings_save_timer.stop()
-        self.settings.save(self._settings_path)
+        try:
+            self.settings.save(self._settings_path)
+        except OSError:
+            # 保留 dirty 标记,下次改动或退出时再试,不抛进 Qt 定时器触发崩溃弹窗
+            return
         self._settings_dirty = False
 
     def _save_settings_on_quit(self):
@@ -1281,15 +1518,17 @@ class MainWindow(QWidget):
         """重新从 settings 生成主题并刷新所有 UI。"""
         self.theme = self.settings.to_theme()
         t = self.theme
-        # 容器 QSS
+        # 容器 QSS 与菜单 QSS
         self.container.setStyleSheet(build_qss(t))
+        self.setStyleSheet(_main_menu_qss(t))
         # 全局字体
         self.setFont(QFont(t.font_family, 10))
-        # 锁头
+        # 顶栏小圆点与图标按钮
+        self.header.brand_dot.set_theme(t)
         self.header.lock_btn.set_theme(t)
-        # 图钉与眼睛
         self.header.pin_btn.set_theme(t)
         self.header.eye_btn.set_theme(t)
+        self._inline_add_btn.set_theme(t)
         # 齿轮图标
         self.settings_btn.setIcon(QIcon(self._gear_pixmap()))
         # chevron
@@ -1321,6 +1560,9 @@ class MainWindow(QWidget):
             self.toggle_completed()  # 锁定时收起已完成面板
         for item in list(self._active_items.values()):
             item.set_locked(locked)
+        hwin = getattr(self, "_history_win", None)
+        if hwin is not None:
+            hwin.set_locked(locked)
 
     def unlock(self):
         self.set_locked(False)
@@ -1404,7 +1646,8 @@ class MainWindow(QWidget):
         """全视图同步掩码:主列表、已完成面板、历史窗口。"""
         self._text_hidden = hidden
         self.header.eye_btn.set_hidden(hidden)
-        for item in self._active_items.values():
+        # 开启掩码时处于编辑态的行会提交并退出编辑(空任务可能连带自删),遍历快照
+        for item in list(self._active_items.values()):
             item.set_text_hidden(hidden)
         self.completed_panel.set_text_hidden(hidden)
         # 掩码替换掉了长文本,面板高度得跟着重算,否则会空出一截

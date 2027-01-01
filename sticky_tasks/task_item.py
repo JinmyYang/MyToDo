@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QLabel, QStackedWidget,
     QMenu, QFrame, QPlainTextEdit, QSizePolicy, QApplication,
 )
-from PySide6.QtCore import Signal, Qt, QEvent, QTimer, QPoint, QPointF
+from PySide6.QtCore import Signal, Qt, QEvent, QTimer, QPoint, QPointF, QRectF
 from PySide6.QtGui import (
     QCursor, QTextCursor, QTextLayout, QTextOption, QPainter, QColor, QPen,
     QFont,
@@ -61,23 +61,31 @@ class DotButton(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = self.rect().adjusted(2, 2, -2, -2)
         if self._hovered:
-            p.setPen(QPen(self._accent_color, 1.8))
-            acc = self._accent_color
-            p.setBrush(QColor(acc.red(), acc.green(), acc.blue(), 42))
-        else:
-            p.setPen(QPen(self._normal_color, 1.5))
-            p.setBrush(Qt.NoBrush)
-        p.drawEllipse(r)
-        if self._hovered:
-            pen = QPen(self._accent_color, 1.6)
+            # 悬停实心强调色圆 + 白勾:完成动作的视觉反馈明确、有吸引力
+            fill = self._accent_color
+            if self._pressed:
+                fill = QColor(
+                    max(0, fill.red() - 26),
+                    max(0, fill.green() - 26),
+                    max(0, fill.blue() - 26),
+                )
+            p.setPen(Qt.NoPen)
+            p.setBrush(fill)
+            inset = 1.6 if self._pressed else 1.8
+            p.drawEllipse(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset))
+            pen = QPen(QColor("#ffffff"), 1.7)
             pen.setCapStyle(Qt.RoundCap)
             pen.setJoinStyle(Qt.RoundJoin)
             p.setPen(pen)
             cx, cy = self.width() / 2, self.height() / 2
-            p.drawLine(QPointF(cx - 3.2, cy + 0.2), QPointF(cx - 0.8, cy + 2.6))
-            p.drawLine(QPointF(cx - 0.8, cy + 2.6), QPointF(cx + 3.4, cy - 2.2))
+            p.drawLine(QPointF(cx - 3.3, cy + 0.2), QPointF(cx - 0.9, cy + 2.6))
+            p.drawLine(QPointF(cx - 0.9, cy + 2.6), QPointF(cx + 3.5, cy - 2.4))
+        else:
+            p.setPen(QPen(self._normal_color, 1.4))
+            p.setBrush(Qt.NoBrush)
+            r = QRectF(self.rect()).adjusted(2.5, 2.5, -2.5, -2.5)
+            p.drawEllipse(r)
         p.end()
 
     def enterEvent(self, event):
@@ -111,19 +119,24 @@ class ChevronButton(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(16, 16)
+        self.setFixedSize(18, 18)
         self.setCursor(QCursor(Qt.PointingHandCursor))
         self.setFocusPolicy(Qt.NoFocus)
         self._expanded = True
         self._hovered = False
         self._color = QColor("#8e9099")
         self._accent_color = QColor("#5ea0ff")
+        self._hover_bg = QColor(255, 255, 255, 22)
         self.setMouseTracking(True)
         self._sync_tooltip()
 
     def set_theme(self, theme: Theme):
         self._color = theme.icon_color
         self._accent_color = theme.accent_color
+        self._hover_bg = QColor(
+            theme.icon_hover_color.red(), theme.icon_hover_color.green(),
+            theme.icon_hover_color.blue(), 30,
+        )
         self.update()
 
     def set_expanded(self, expanded):
@@ -139,6 +152,10 @@ class ChevronButton(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        if self._hovered:
+            p.setPen(Qt.NoPen)
+            p.setBrush(self._hover_bg)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
         color = self._accent_color if self._hovered else self._color
         pen = QPen(color, 1.5)
         pen.setCapStyle(Qt.RoundCap)
@@ -147,11 +164,11 @@ class ChevronButton(QWidget):
         p.setBrush(Qt.NoBrush)
         cx, cy = self.width() / 2, self.height() / 2
         if self._expanded:
-            p.drawLine(QPointF(cx - 3.1, cy - 1.5), QPointF(cx, cy + 1.6))
-            p.drawLine(QPointF(cx, cy + 1.6), QPointF(cx + 3.1, cy - 1.5))
+            p.drawLine(QPointF(cx - 3.2, cy - 1.5), QPointF(cx, cy + 1.7))
+            p.drawLine(QPointF(cx, cy + 1.7), QPointF(cx + 3.2, cy - 1.5))
         else:
-            p.drawLine(QPointF(cx - 1.5, cy - 3.1), QPointF(cx + 1.6, cy))
-            p.drawLine(QPointF(cx + 1.6, cy), QPointF(cx - 1.5, cy + 3.1))
+            p.drawLine(QPointF(cx - 1.5, cy - 3.2), QPointF(cx + 1.7, cy))
+            p.drawLine(QPointF(cx + 1.7, cy), QPointF(cx - 1.5, cy + 3.2))
         p.end()
 
     def enterEvent(self, event):
@@ -182,19 +199,25 @@ class PlusButton(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(16, 16)
+        self.setFixedSize(18, 18)
         self.setFocusPolicy(Qt.NoFocus)
         self._available = True      # 这一行能不能加子项(子项行/锁定态不能)
         self._active = False        # 行被悬停时显形
-        self._hovered = False       # 鼠标停在加号本身上(换成高亮色)
+        self._hovered = False       # 鼠标停在加号本身上(铺柔和圆角底)
         self._color = QColor("#8e9099")
         self._accent_color = QColor("#5ea0ff")
+        self._hover_bg = QColor(255, 255, 255, 22)
+        self.setMouseTracking(True)
         self.setToolTip(t("task.add_subtask"))
         self._sync_cursor()
 
     def set_theme(self, theme: Theme):
         self._color = theme.icon_color
         self._accent_color = theme.accent_color
+        self._hover_bg = QColor(
+            theme.icon_hover_color.red(), theme.icon_hover_color.green(),
+            theme.icon_hover_color.blue(), 30,
+        )
         self.update()
 
     def set_available(self, available):
@@ -225,12 +248,15 @@ class PlusButton(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        # 悬停只把笔画换成强调色(和"新建任务"那个加号一样轻微),不铺底色
+        if self._hovered:
+            p.setPen(Qt.NoPen)
+            p.setBrush(self._hover_bg)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
         pen = QPen(self._accent_color if self._hovered else self._color, 1.5)
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
         cx, cy = self.width() / 2, self.height() / 2
-        r = 3.6
+        r = 3.8
         p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy))
         p.drawLine(QPointF(cx, cy - r), QPointF(cx, cy + r))
         p.end()
@@ -281,17 +307,21 @@ class TaskItem(QWidget):
         self._locked = False
         self._text_hidden = False  # 隐私模式:展示层用掩码替换任务文本
         self._hovered = False
+        self._editing = False     # 编辑态:行底铺柔和强调色高亮,文本位置与 label 对齐
         self._level = task.level          # 0 = 顶层,1 = 子项
         self._has_children = False
         self._collapsed = False
         self._fit_pending = False
         self._reset_edit_scroll_pending = False
+        self._ignore_focus_out = False
         self._press_global_pos = None
         self._dragging = False
         self._sep_color = QColor(255, 255, 255, 8)
+        self._show_separator = self._level == 0  # 由 _sync_tree 按组内末位可见行刷新
         self._hover_color = QColor(255, 255, 255, 6)
         self._guide_color = QColor(255, 255, 255, 26)
         self._drag_color = QColor(94, 160, 255, 110)
+        self._accent_color = QColor("#5ea0ff")
         self._text_color = QColor("#e9e9ef")
         self._font_family = "Segoe UI Variable"
         self._font_size = 13
@@ -361,6 +391,10 @@ class TaskItem(QWidget):
         return wrap_for_label(self.task.text or "")
 
     def set_text_hidden(self, hidden):
+        hidden = bool(hidden)
+        # 开启隐私模式时先把正在编辑的行提交并收起,否则文本框里的明文还留在屏幕上
+        if hidden and self.stack.currentIndex() == self._EDIT_PAGE:
+            self._on_editing_finished()
         self._text_hidden = hidden
         self.label.setText(self._display_text())
         self._schedule_fit_height()
@@ -386,6 +420,7 @@ class TaskItem(QWidget):
         ):
             return
         self._level = level
+        self._show_separator = level == 0
         self._has_children = has_children
         self._collapsed = collapsed
         m = self._layout.contentsMargins()
@@ -422,7 +457,7 @@ class TaskItem(QWidget):
 
     # ---- 分隔线 + 悬停 ----
     def _highlight_rect(self):
-        """悬停/拖拽底框:子项跟着内容一起缩进,否则左边会多出一截对不齐。"""
+        """悬停/拖拽底框:子项跟着内容一起缩进,上下贴齐行边界不留缝隙。"""
         left = 4 + self._level * CHILD_INDENT
         return self.rect().adjusted(left, 0, -4, 0)
 
@@ -430,35 +465,55 @@ class TaskItem(QWidget):
         super().paintEvent(event)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        active = self._hovered and self.stack.currentIndex() == self._LABEL_PAGE
         if self._level > 0:
-            # 子项左侧的竖线:窗口滚动到看不见父项时,仍能看出这段是同一个分组
-            x = self._layout.contentsMargins().left() - CHILD_INDENT / 2
-            p.setPen(self._guide_color)
-            p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+            # 子项左侧竖向引导线:用 0.5 像素对齐保证 1px 细线不发虚
+            x = int(round(self._layout.contentsMargins().left() - CHILD_INDENT / 2))
+            bottom = self.height() - 1 if self._show_separator else self.height() - 3
+            p.setPen(QPen(self._guide_color, 1))
+            p.drawLine(QPointF(x + 0.5, 2), QPointF(x + 0.5, bottom))
+        base_rect = QRectF(self._highlight_rect())
+        rect = base_rect.adjusted(0.5, 0.5, -0.5, -0.5)
         if self._dragging:
             fill = QColor(
                 self._drag_color.red(), self._drag_color.green(),
-                self._drag_color.blue(), 34,
+                self._drag_color.blue(), 44,
             )
-            p.setPen(QPen(self._drag_color, 1))
+            p.setPen(QPen(self._drag_color, 1.2))
             p.setBrush(fill)
-            p.drawRoundedRect(self._highlight_rect(), 9, 9)
-        elif self._hovered and self.stack.currentIndex() == self._LABEL_PAGE:
+            p.drawRoundedRect(rect, 8, 8)
+        elif self._editing:
+            fill = QColor(
+                self._accent_color.red(), self._accent_color.green(),
+                self._accent_color.blue(), 22,
+            )
+            border = QColor(
+                self._accent_color.red(), self._accent_color.green(),
+                self._accent_color.blue(), 95,
+            )
+            p.setPen(QPen(border, 1))
+            p.setBrush(fill)
+            p.drawRoundedRect(rect, 8, 8)
+        elif active:
             p.setPen(Qt.NoPen)
             p.setBrush(self._hover_color)
-            # 从 y=0 开始绘制:分隔线画在上一项的底部,若高亮顶部内缩
-            # 会与上方分隔线之间露出缝隙。
-            p.drawRoundedRect(self._highlight_rect(), 9, 9)
-        p.setPen(self._sep_color)
-        p.drawLine(
-            self._separator_left(), self.height() - 1,
-            self.width() - 12, self.height() - 1,
-        )
+            # 顶边画在 y=0:正好贴在上一行分隔线像素下沿,中间不露出底缝
+            p.drawRoundedRect(base_rect, 8, 8)
+        # 分隔线画在每组最后一个可见行底部;悬停/拖拽/编辑行不画,
+        # 免得线穿过圆角高亮底框。
+        if self._show_separator and not (active or self._editing or self._dragging):
+            p.setPen(QPen(self._sep_color, 1))
+            y = self.height() - 0.5
+            p.drawLine(
+                QPointF(self._separator_left(), y),
+                QPointF(self.width() - 12, y),
+            )
         p.end()
 
     def _separator_left(self):
-        """分隔线跟随文本区域，圆点隐藏后自动向左延伸。"""
-        return self.stack.geometry().left()
+        """分隔线跟随顶层文本区域(末位子项上与父项左端对齐),圆点隐藏后自动左移。"""
+        left = self.stack.geometry().left()
+        return left - CHILD_INDENT if self._level == 1 else left
 
     def enterEvent(self, event):
         self._hovered = True
@@ -482,11 +537,12 @@ class TaskItem(QWidget):
         self._hover_color = theme.highlight_color
         self._guide_color = QColor(
             theme.icon_color.red(), theme.icon_color.green(),
-            theme.icon_color.blue(), 26,
+            theme.icon_color.blue(), 34,
         )
+        self._accent_color = theme.accent_color
         self._drag_color = QColor(
             theme.accent_color.red(), theme.accent_color.green(),
-            theme.accent_color.blue(), 110,
+            theme.accent_color.blue(), 120,
         )
         self._text_color = theme.text_color
         self._font_family = theme.font_family
@@ -509,6 +565,8 @@ class TaskItem(QWidget):
             return self.edit
         edit = QPlainTextEdit(self.task.text)
         edit.setObjectName("taskEdit")
+        edit.setFrameShape(QFrame.NoFrame)
+        edit.document().setDocumentMargin(0.0)
         edit.setPlaceholderText(t("task.edit_placeholder"))
         edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         edit.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -533,12 +591,14 @@ class TaskItem(QWidget):
             self._cancel_drag_gesture()
         self._ensure_edit()
         self._reset_edit_scroll_pending = True
+        self._editing = True
         self.stack.setCurrentIndex(self._EDIT_PAGE)
         self.edit.setPlainText(self.task.text)
         self.edit.setFocus()
         self.edit.moveCursor(QTextCursor.End)
         self._fit_edit_height()
         self._schedule_fit_height()
+        self.update()
 
     def focus_edit(self):
         """兼容旧调用。"""
@@ -561,13 +621,21 @@ class TaskItem(QWidget):
 
     def _exit_edit(self):
         self._reset_edit_scroll_pending = False
-        self.stack.setCurrentIndex(self._LABEL_PAGE)
+        self._editing = False
+        # QStackedLayout 先隐藏旧页再更新索引:隐藏触发的 FocusOut 进来时
+        # currentIndex 仍是编辑页,不加守卫会把 Escape 取消误判成失焦保存。
+        self._ignore_focus_out = True
+        try:
+            self.stack.setCurrentIndex(self._LABEL_PAGE)
+        finally:
+            self._ignore_focus_out = False
         self.stack.setMinimumHeight(0)
         self.stack.setMaximumHeight(16777215)
         self.setMinimumHeight(0)
         self.setMaximumHeight(16777215)
         self._fit_label_height()
         self._schedule_fit_height()
+        self.update()
 
     def _side_space(self):
         """圆点/折叠箭头/加号占用的横向空间;隐藏后布局不再为它们留位。
@@ -597,37 +665,74 @@ class TaskItem(QWidget):
             self.label.fontMetrics().lineSpacing() + 4,
         )
         row_h = max(label_h, self.dot.height()) + m.top() + m.bottom()
+        changed = self.minimumHeight() != row_h or self.maximumHeight() != row_h
         self.label.setFixedHeight(label_h)
         self.stack.setFixedHeight(label_h)
         self.setFixedHeight(row_h)
         self.updateGeometry()
+        # 改高度后父布局默认等下一轮 LayoutRequest 事件才重排,单次事件循环内
+        # 相邻行会按旧步距重叠 1px 盖住分割线;这里立即重排消除重叠。
+        if changed and self.parentWidget() is not None and self.parentWidget().layout() is not None:
+            lay = self.parentWidget().layout()
+            lay.invalidate()
+            lay.activate()
 
     def _fit_edit_height(self):
-        """编辑框按当前宽度自动换行，并完整容纳全部文本。"""
+        """编辑框按当前宽度自动换行;首行位置与 label 精确对齐,进出编辑不跳字。
+
+        编辑框 QSS 无边框无内边距、documentMargin 为 0,因此文字左上角 =
+        edit 左上角 + viewportMargin;顶部留白取 2px(与 label 垂直居中首行偏移一致)。
+        换行宽度优先取编辑态真实 viewport 宽度。QPlainTextEdit 的滚动条 pageStep
+        按「viewport 高度整除以内部有效行高(约 lineSpacing+1)」计算,因此 viewport
+        净高必须给到 视觉行数*(lineSpacing+2)+4 并固定上下 viewportMargin(2+4=6),
+        才能保证 visual lines 都装得下、verticalScrollBar().maximum() 恒为 0。
+        """
         line_h = self.edit.fontMetrics().lineSpacing()
         m = self._layout.contentsMargins()
         w = self.width() - m.left() - m.right() - self._side_space()
-        viewport_w = self.edit.viewport().width()
-        if viewport_w < 40:
-            viewport_w = max(self.stack.width() - 16, w - 16, 40)
-        document_margin = self.edit.document().documentMargin()
-        text_width = max(viewport_w - int(document_margin * 2), 40)
-        self.edit.setMinimumHeight(0)
-        self.edit.setMaximumHeight(16777215)
-        text_h = self._wrapped_text_height(text_width)
-        chrome_h = max(12, self.edit.height() - self.edit.viewport().height())
-        new_h = max(
-            text_h + int(document_margin * 2) + chrome_h,
-            line_h + int(document_margin * 2) + chrome_h,
-        ) + 1
-        row_h = max(new_h, self.dot.height()) + m.top() + m.bottom()
+        vw = self.edit.viewport().width()
+        if self.stack.currentIndex() == self._EDIT_PAGE and vw >= 40:
+            text_width = vw
+        else:
+            text_width = max(w, 40)
+        n_lines = self._wrapped_line_count(text_width)
+        top_pad, bottom_pad = 2, 4
+        vp_h = max(n_lines * (line_h + 2) + 4, line_h + 14)
+        new_h = vp_h + top_pad + bottom_pad
+        self.edit.setViewportMargins(0, top_pad, 0, bottom_pad)
         self.edit.setMinimumHeight(new_h)
         self.edit.setMaximumHeight(new_h)
         self.stack.setMinimumHeight(new_h)
         self.stack.setMaximumHeight(new_h)
-        self.setMinimumHeight(row_h)
-        self.setMaximumHeight(row_h)
-        self.updateGeometry()
+        row_h = max(new_h, self.dot.height()) + m.top() + m.bottom()
+        if self.minimumHeight() != row_h or self.maximumHeight() != row_h:
+            self.setMinimumHeight(row_h)
+            self.setMaximumHeight(row_h)
+            self.updateGeometry()
+            # 改 min/max 会先把自身撑大,父布局标记脏后须 invalidate + activate 立即重排,
+            # 否则相邻行会按旧步距重叠 1px,盖住上一行底部的分割线。
+            if self.parentWidget() is not None and self.parentWidget().layout() is not None:
+                lay = self.parentWidget().layout()
+                lay.invalidate()
+                lay.activate()
+
+    def _wrapped_line_count(self, text_width):
+        """按编辑器实际字体与任意断行规则统计全部视觉行数。"""
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        count = 0
+        for block_text in self.edit.toPlainText().split("\n"):
+            layout = QTextLayout(block_text or " ", self.edit.font())
+            layout.setTextOption(option)
+            layout.beginLayout()
+            while True:
+                line = layout.createLine()
+                if not line.isValid():
+                    break
+                line.setLineWidth(text_width)
+                count += 1
+            layout.endLayout()
+        return max(1, count)
 
     def _wrapped_text_height(self, text_width):
         """按编辑器实际字体和换行规则计算所有可视文本行高度。"""
@@ -700,7 +805,8 @@ class TaskItem(QWidget):
                     return True
         if obj is getattr(self, "edit", None):
             if event.type() == QEvent.FocusOut:
-                self._on_editing_finished()
+                if not self._ignore_focus_out:
+                    self._on_editing_finished()
                 return False
             if event.type() == QEvent.KeyPress:
                 if event.key() in (Qt.Key_Enter, Qt.Key_Return):
@@ -709,7 +815,10 @@ class TaskItem(QWidget):
                     self._on_editing_finished()
                     return True
                 if event.key() == Qt.Key_Escape:
+                    # 取消编辑、不保存未提交的改动;新建的空任务取消后不留空白行
                     self._exit_edit()
+                    if not self.task.text.strip():
+                        self.delete_requested.emit(self.task.id)
                     return True
         return super().eventFilter(obj, event)
 
@@ -743,24 +852,6 @@ class TaskItem(QWidget):
             event.ignore()
             return
         menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background: rgba(40, 41, 46, 245);
-                border: 1px solid rgba(255,255,255,16);
-                border-radius: 9px;
-                padding: 5px;
-            }
-            QMenu::item {
-                padding: 6px 22px;
-                color: #e9e9ef;
-                font-size: 12px;
-                border-radius: 6px;
-            }
-            QMenu::item:selected {
-                background: rgba(94, 160, 255, 60);
-                color: #ffffff;
-            }
-        """)
         act_edit = menu.addAction(t("task.edit"))
         act_collapse = None
         if self._has_children:

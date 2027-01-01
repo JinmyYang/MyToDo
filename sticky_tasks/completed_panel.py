@@ -4,10 +4,10 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QScrollArea,
     QMenu, QSizePolicy,
 )
-from PySide6.QtCore import Signal, Qt
-from PySide6.QtGui import QCursor, QFont
+from PySide6.QtCore import Signal, Qt, QRectF, QPointF
+from PySide6.QtGui import QCursor, QFont, QPainter, QPen, QColor
 
-from .app_settings import Theme
+from .app_settings import Theme, _mix
 from .i18n import t
 from .task_item import TEXT_MASK, wrap_for_label
 
@@ -22,35 +22,23 @@ def _elide(text, limit=6):
 PANEL_QSS = """
 CompletedPanel { background: transparent; }
 QFrame#completedItem {
-    background: rgba(255, 255, 255, 4);
-    border-radius: 9px;
-    margin: 1px 10px;
+    background: transparent;
+    border-radius: 8px;
 }
 QFrame#completedItem:hover {
-    background: rgba(255, 255, 255, 9);
+    background: rgba(255, 255, 255, 14);
 }
-QLabel#doneText { color: #6e6e78; font-size: 12px; }
+QLabel#doneText { color: #8d94a0; font-size: 12px; background: transparent; }
 QLabel#doneTextDone {
-    color: #8a8a94;
+    color: #8d94a0;
     font-size: 12px;
     text-decoration: line-through;
+    background: transparent;
 }
 QLabel#doneHint {
-    color: #6e6e78;
+    color: #7d8490;
     font-size: 11px;
-}
-QPushButton#restoreBtn {
-    color: #8a8a94;
     background: transparent;
-    border: 1px solid rgba(255, 255, 255, 14);
-    border-radius: 7px;
-    padding: 1px 4px;
-    font-size: 12px;
-}
-QPushButton#restoreBtn:hover {
-    color: #ffffff;
-    background: rgba(94, 160, 255, 90);
-    border-color: rgba(94, 160, 255, 150);
 }
 QScrollArea { border: none; background: transparent; }
 QScrollArea viewport { background: transparent; }
@@ -68,54 +56,44 @@ QScrollBar::handle:vertical:hover {
     margin: 0 1px;
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 """
 
 
 def build_panel_qss(t: Theme) -> str:
     """根据主题生成已完成面板 QSS。"""
-    hl = t.highlight_color
+    txt = _mix(t.text_color, t.bg_color, 95)
     ico = t.icon_color
-    acc = t.accent_color
     sb = t.scrollbar_color
     sbh = t.scrollbar_hover_color
+    hl = t.highlight_color
     return f"""
 CompletedPanel {{ background: transparent; }}
 QFrame#completedItem {{
-    background: rgba({hl.red()}, {hl.green()}, {hl.blue()}, {max(hl.alpha() - 3, 2)});
-    border-radius: 9px;
-    margin: 1px 10px;
+    background: transparent;
+    border-radius: 8px;
 }}
 QFrame#completedItem:hover {{
-    background: rgba({hl.red()}, {hl.green()}, {hl.blue()}, {hl.alpha() + 3});
+    background: rgba({hl.red()}, {hl.green()}, {hl.blue()}, {hl.alpha() + 4});
 }}
 QLabel#doneText {{
-    color: rgba({ico.red()},{ico.green()},{ico.blue()},180);
+    color: rgba({txt.red()},{txt.green()},{txt.blue()},215);
     font-family: "{t.font_family}";
     font-size: {max(9, t.font_size - 1)}px;
+    background: transparent;
 }}
 QLabel#doneTextDone {{
-    color: rgba({ico.red()},{ico.green()},{ico.blue()},200);
+    color: rgba({txt.red()},{txt.green()},{txt.blue()},225);
     font-family: "{t.font_family}";
     font-size: {max(9, t.font_size - 1)}px;
     text-decoration: line-through;
+    background: transparent;
 }}
 QLabel#doneHint {{
-    color: rgba({ico.red()},{ico.green()},{ico.blue()},175);
+    color: rgba({ico.red()},{ico.green()},{ico.blue()},185);
     font-family: "{t.font_family}";
     font-size: {max(9, t.font_size - 2)}px;
-}}
-QPushButton#restoreBtn {{
-    color: rgba({ico.red()},{ico.green()},{ico.blue()},200);
     background: transparent;
-    border: 1px solid rgba({ico.red()},{ico.green()},{ico.blue()},40);
-    border-radius: 7px;
-    padding: 1px 4px;
-    font-size: 12px;
-}}
-QPushButton#restoreBtn:hover {{
-    color: #ffffff;
-    background: rgba({acc.red()}, {acc.green()}, {acc.blue()}, 90);
-    border-color: rgba({acc.red()}, {acc.green()}, {acc.blue()}, 150);
 }}
 QScrollArea {{ border: none; background: transparent; }}
 QScrollArea viewport {{ background: transparent; }}
@@ -133,11 +111,82 @@ QScrollBar::handle:vertical:hover {{
     margin: 0 1px;
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 """
 
 
+class _RestoreButton(QPushButton):
+    """恢复按钮:自绘圆角底 + 矢量逆时针回转箭头(替代字体 ↩ 字符,大小清晰一致)。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._theme = None
+        self._hovered = False
+        self._pressed = False
+        self.setMouseTracking(True)
+
+    def set_theme(self, theme: Theme):
+        self._theme = theme
+        self.update()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        # 不画 QPushButton 默认文本/方框,完全自绘
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        theme = self._theme
+        acc = theme.accent_color if theme is not None else QColor("#5ea0ff")
+        ico = theme.icon_color if theme is not None else QColor("#a0a4ae")
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self._hovered:
+            p.setPen(Qt.NoPen)
+            c = QColor(acc)
+            if self._pressed:
+                c = QColor(max(0, acc.red() - 24), max(0, acc.green() - 24), max(0, acc.blue() - 24))
+            p.setBrush(c)
+            p.drawRoundedRect(r, 7, 7)
+            icon_col = QColor("#ffffff")
+        else:
+            icon_col = ico
+        pen = QPen(icon_col, 1.5)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        cx, cy = self.width() / 2, self.height() / 2 + 0.5
+        rad = 4.6
+        # 逆时针圆弧(从右上偏右起顺时针跨度 285° 逆时针回绕 → 留缺口在右上)
+        rect_arc = QRectF(cx - rad, cy - rad, rad * 2, rad * 2)
+        p.drawArc(rect_arc, 45 * 16, 285 * 16)
+        # 箭头画在圆弧起点(45°,右上角),沿切线指向缺口上方
+        p.drawLine(QPointF(cx + 1.6, cy - 4.8), QPointF(cx + 4.6, cy - 3.6))
+        p.drawLine(QPointF(cx + 1.6, cy - 4.8), QPointF(cx + 4.8, cy - 0.8))
+        p.end()
+
+
 class _CompletedRow(QFrame):
-    """已完成任务行:右键弹出删除菜单。"""
+    """已完成任务行:左侧完成圆标 + 文本 + 归属提示 + 恢复按钮;右键删除。"""
 
     delete_requested = Signal(str)
 
@@ -146,31 +195,46 @@ class _CompletedRow(QFrame):
         self.setObjectName("completedItem")
         self.setAttribute(Qt.WA_StyledBackground)
         self._task_id = task_id
+        self._theme = None
         self.label = None        # 任务文本
         self.hint = None         # 行尾说明:「↳ 上级任务」
+        self.btn = None          # 恢复按钮
         self.parent_text = ""    # 上级任务名(用来提示归属)
         self.with_parent = False # 恢复时是否要连带把上级也恢复
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        theme = self._theme
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        acc = theme.accent_color if theme is not None else QColor("#5ea0ff")
+        # cx=15 加上 body 左外边距 6 = 面板坐标 x=21,与主列表圆点中心严格同心
+        cx, cy = 15.0, self.height() / 2
+        r = 5.6
+        fill = QColor(acc.red(), acc.green(), acc.blue(), 95)
+        p.setPen(Qt.NoPen)
+        p.setBrush(fill)
+        p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
+        pen = QPen(QColor(255, 255, 255, 220), 1.2)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawLine(QPointF(cx - 2.4, cy + 0.1), QPointF(cx - 0.6, cy + 1.8))
+        p.drawLine(QPointF(cx - 0.6, cy + 1.8), QPointF(cx + 2.5, cy - 1.8))
+        p.end()
+
+    def enterEvent(self, event):
+        if self.btn is not None:
+            self.btn.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        if self.btn is not None:
+            self.btn.update()
+        super().leaveEvent(event)
+
     def contextMenuEvent(self, event):
         menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background: rgba(40, 41, 46, 245);
-                border: 1px solid rgba(255,255,255,16);
-                border-radius: 9px;
-                padding: 5px;
-            }
-            QMenu::item {
-                padding: 6px 22px;
-                color: #e9e9ef;
-                font-size: 12px;
-                border-radius: 6px;
-            }
-            QMenu::item:selected {
-                background: rgba(94, 160, 255, 60);
-                color: #ffffff;
-            }
-        """)
         act_del = menu.addAction(t("task.delete"))
         if menu.exec(event.globalPos()) is act_del:
             self.delete_requested.emit(self._task_id)
@@ -190,7 +254,7 @@ class CompletedPanel(QWidget):
         self._theme = None
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(0, 7, 0, 6)
+        v.setContentsMargins(0, 5, 0, 6)
         v.setSpacing(0)
 
         self.scroll = QScrollArea()
@@ -199,8 +263,8 @@ class CompletedPanel(QWidget):
         self.body_container = QWidget()
         self.body_container.setObjectName("bodyContainer")
         self.body = QVBoxLayout(self.body_container)
-        self.body.setContentsMargins(0, 0, 0, 0)
-        self.body.setSpacing(4)
+        self.body.setContentsMargins(6, 0, 6, 0)
+        self.body.setSpacing(2)
         self.body.addStretch()  # 末尾占位,任务顶对齐
         self.scroll.setWidget(self.body_container)
         v.addWidget(self.scroll, 1)
@@ -208,6 +272,22 @@ class CompletedPanel(QWidget):
     def set_theme(self, theme: Theme):
         self._theme = theme
         self.setStyleSheet(build_panel_qss(theme))
+        # 字体/字号变化时同步刷新已存在的行(不必等下次 set_tasks 重建)
+        for row in self._row_for.values():
+            row._theme = theme
+            if row.label is not None:
+                font = QFont(theme.font_family)
+                font.setPixelSize(max(9, theme.font_size - 1))
+                font.setStrikeOut(True)
+                row.label.setFont(font)
+            if row.hint is not None:
+                font = QFont(theme.font_family)
+                font.setPixelSize(max(9, theme.font_size - 2))
+                row.hint.setFont(font)
+            if row.btn is not None:
+                row.btn.set_theme(theme)
+            row.update()
+        self.updateGeometry()
 
     def set_tasks(self, entries):
         """entries: [(task, 上级任务名, 是否连带恢复上级)]。"""
@@ -255,29 +335,39 @@ class CompletedPanel(QWidget):
     def content_height(self):
         """返回完整展示当前内容所需的面板高度。
 
-        按每行 label 在当前实际宽度下换行后的 heightForWidth 计算,
-        不依赖 sizeHint(长串/多行文本下 sizeHint 不可靠)。
+        行宽统一按 scroll 外框宽度扣掉固定滚动条槽位(9px)推算——
+        scroll.width() 不受内部垂直滚动条出现/消失影响,因此展开首帧与
+        后续任意一次重算的可用文本宽度完全一致,恢复原文后高度精确还原。
         """
+        if self.parentWidget() is not None and self.parentWidget().layout() is not None:
+            self.parentWidget().layout().activate()
+        self.layout().activate()
         margins = self.layout().contentsMargins()
+        bm = self.body.contentsMargins()
+        scroll_w = self.scroll.width()
+        if scroll_w < 20:
+            scroll_w = max(self.width(), 60)
+        sb_w = 0 if self.scroll.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOff else 9
+        row_full_w = max(40, scroll_w - sb_w)  # body_container 内容区满宽(含 body 边距)
         rows = list(self._row_for.values())
         heights = []
         for row in rows:
             lm = row.layout().contentsMargins()
-            # 刚创建的行可能尚未布局(width 为 0),回退到面板宽度估算
-            row_w = row.width() if row.width() > 0 else self.width()
-            # label 可用宽度 = 行宽 - 左右内边距 - 恢复按钮(22) - 间距(8) - 行尾说明
+            btn_w = row.btn.width() if row.btn is not None else 24
+            spacing = row.layout().spacing()
             hint_w = 0
             if row.hint is not None:
-                hint_w = row.hint.sizeHint().width() + row.layout().spacing()
+                hint_w = row.hint.sizeHint().width() + spacing
             text_w = max(
                 40,
-                row_w - lm.left() - lm.right() - 22 - 8 - hint_w,
+                row_full_w - bm.left() - bm.right()
+                - lm.left() - lm.right() - btn_w - spacing - hint_w,
             )
             lbl = row.label
             if lbl is None:
-                heights.append(34 + lm.top() + lm.bottom())
+                heights.append(32 + lm.top() + lm.bottom())
                 continue
-            line_h = max(34, lbl.fontMetrics().lineSpacing() + 2)
+            line_h = max(32, lbl.fontMetrics().lineSpacing() + 2)
             if lbl.text():
                 text_h = lbl.heightForWidth(text_w)
                 heights.append(max(line_h, text_h + lm.top() + lm.bottom()))
@@ -289,10 +379,12 @@ class CompletedPanel(QWidget):
 
     def _make_row(self, task, parent_text="", with_parent=False):
         row = _CompletedRow(task.id)
+        row._theme = self._theme
         row.parent_text = parent_text
         row.with_parent = with_parent
         h = QHBoxLayout(row)
-        h.setContentsMargins(10, 5, 6, 5)
+        # 左内边距 34 + body 左外边距 6 = 文字起点在面板坐标 x=40,与主列表任务文字对齐
+        h.setContentsMargins(34, 4, 6, 4)
         h.setSpacing(8)
         # 注入零宽空格提供断行点:与主列表一致,连续数字/无空格长串也能换行
         lbl = QLabel(self._display_text(task.text or ""))
@@ -326,16 +418,19 @@ class CompletedPanel(QWidget):
             h.addWidget(hint)
             row.hint = hint
 
-        btn = QPushButton("↩")
+        btn = _RestoreButton()
         btn.setObjectName("restoreBtn")
-        btn.setFixedSize(22, 22)
+        btn.setFixedSize(24, 24)
         btn.setCursor(QCursor(Qt.PointingHandCursor))
         btn.setFocusPolicy(Qt.NoFocus)
+        if self._theme is not None:
+            btn.set_theme(self._theme)
         btn.setToolTip(
             t("completed.restore_with_parent_hint") if with_parent
             else t("completed.restore_hint")
         )
         btn.clicked.connect(lambda checked=False, tid=task.id: self.restored.emit(tid))
         h.addWidget(btn)
+        row.btn = btn
         row.delete_requested.connect(self.deleted)
         return row

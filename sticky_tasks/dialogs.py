@@ -1,26 +1,34 @@
 """提示弹窗统一入口。
 
-QMessageBox 以带自定义样式的窗口为父对象时,会继承其深色主题
-QSS——浅色文字落在系统浅灰背景的弹窗上,对比度极低。这里统一
-给弹窗设一段"空规则"样式表,切断样式继承,恢复系统默认外观。
+所有 QMessageBox 统一使用与设置/历史窗口一致的深色卡片样式和 Windows 深色标题栏,
+既不出现浅色文字落在系统浅灰底上的低对比问题,也不再随父窗口局部 QSS 东拼西凑。
 """
 
 from PySide6.QtWidgets import QMessageBox
 
-# 空规则不能切断继承:弹窗自身样式表未定义的属性会继续向上命中
-# 父窗口的深色主题规则。必须显式写回系统调色板颜色(palette() 角色,
-# 浅色/深色系统主题下都正确),才能压住继承来的深色主题文字色。
-_NEUTRAL_QSS = (
-    "QMessageBox { background: palette(window); }"
-    "QLabel { color: palette(window-text); background: transparent; }"
-    "QPushButton { color: palette(button-text); }"
+from .ui_chrome import apply_window_chrome
+
+_MESSAGE_QSS = (
+    "QMessageBox { background: #23242b; }"
+    "QLabel { color: #e6e7ef; background: transparent; font-size: 13px; }"
+    "QLabel#qt_msgbox_label { font-size: 13px; }"
+    "QLabel#qt_msgbox_informativelabel { color: #b8bac6; font-size: 12px; }"
+    "QPushButton {"
+    "  min-width: 68px; padding: 6px 14px; background: #2f303a;"
+    "  border: 1px solid rgba(255,255,255,24); border-radius: 7px;"
+    "  color: #e4e5ec; font-size: 12px;"
+    "}"
+    "QPushButton:hover { background: #3a3c48; border-color: rgba(94,160,255,120); }"
+    "QPushButton:default { background: #5ea0ff; border-color: #5ea0ff; color: #ffffff; font-weight: 600; }"
+    "QPushButton:default:hover { background: #6fb0ff; }"
 )
 
 
 def message_box(parent=None) -> QMessageBox:
-    """创建样式中立的 QMessageBox(自定义按钮的弹窗用这个)。"""
+    """创建统一深色样式的 QMessageBox(自定义按钮的弹窗用这个)。"""
     box = QMessageBox(parent)
-    box.setStyleSheet(_NEUTRAL_QSS)
+    box.setStyleSheet(_MESSAGE_QSS)
+    apply_window_chrome(box, caption_color="#23242b")
     return box
 
 

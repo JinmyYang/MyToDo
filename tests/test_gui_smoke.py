@@ -227,7 +227,8 @@ def test_macos_style_header_structure(app):
         assert w.header.height() == 40
         assert w.header.lock_btn.width() == 28
         assert w._inline_add_btn.height() == 36
-        assert "font-size: 20px" in w.container.styleSheet()
+        assert "QPushButton#inlineAddBtn" in w.container.styleSheet()
+        assert w._inline_add_btn.text() == "新建任务"
 
 
 def test_task_rows_stay_compact_when_window_grows(app):
@@ -1167,7 +1168,10 @@ def test_header_menu_hides_to_tray_when_taskbar_icon_removed(app, monkeypatch):
 
 
 def test_instance_channel_wakes_existing_instance(app, tmp_path):
-    """第二个实例能通过本地套接字叫醒第一个实例。"""
+    """第二个实例能通过本地套接字叫醒第一个实例(拿到确认回包才算数)。"""
+    import subprocess
+    import time
+
     from sticky_tasks.single_instance import InstanceChannel
 
     first = InstanceChannel(tmp_path)
@@ -1175,10 +1179,29 @@ def test_instance_channel_wakes_existing_instance(app, tmp_path):
     first.show_requested.connect(lambda: hits.append(1))
     first.host()
 
-    second = InstanceChannel(tmp_path)
-    assert second.notify_existing() is True
+    root = Path(__file__).resolve().parent.parent
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from PySide6.QtCore import QCoreApplication\n"
+        "from sticky_tasks.single_instance import InstanceChannel\n"
+        "app = QCoreApplication(sys.argv)\n"
+        "ok = InstanceChannel(Path(sys.argv[1])).notify_existing()\n"
+        "sys.exit(0 if ok else 1)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code, str(tmp_path)],
+        cwd=str(root),
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+    )
+    deadline = time.monotonic() + 10
+    while proc.poll() is None and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    assert proc.poll() is not None, "子进程唤醒调用超时未返回"
     for _ in range(50):
         app.processEvents()
+    assert proc.returncode == 0
     assert hits == [1]
 
 # ---- 两层树:子项 / 折叠 / 级联完成 / 拖拽换组 ----
@@ -1907,3 +1930,491 @@ def test_deleting_empty_parent_keeps_child_in_history(app):
         assert store.get(child.id).deleted is True
         assert store.get(parent.id).deleted is True
         w.close()
+
+
+# ---- 回归测试:本轮审查修掉的 bug ----
+
+def test_locked_window_history_cannot_unlock_or_rebuild_unlocked_rows(app, tmp_path):
+    """锁定态下历史窗口不能恢复/删除;即使主列表重建也必须保持行级锁定。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    active = store.add("活跃任务")
+    done = store.add("已完成任务")
+    store.complete(done.id)
+
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    w.set_locked(True)
+    w.open_history()
+    hw = w._history_win
+    app.processEvents()
+
+    assert hw.restore_btn.isEnabled() is False
+    assert hw.delete_btn.isEnabled() is False
+    for index in range(hw.tree.topLevelItemCount()):
+        hw.tree.topLevelItem(index).setCheckState(0, Qt.Checked)
+    hw._update_actions()
+    assert hw.restore_btn.isEnabled() is False
+    assert hw.delete_btn.isEnabled() is False
+
+    # 直接调用槽函数(或程序级触发)也不能绕过锁定
+    hw.restore_selected()
+    hw.delete_selected(confirm=False)
+    assert store.get(done.id).completed is True
+    assert store.get(done.id).deleted is False
+
+    # 模拟内部重建列表:新行同样必须隐藏圆点、禁止进入编辑
+    w._reload_task_views()
+    app.processEvents()
+    assert active.id in w._active_items
+    for item in w._active_items.values():
+        assert item.dot.isHidden() is True
+        item.start_edit()
+        assert item.stack.currentIndex() == item._LABEL_PAGE
+
+    # 锁定状态下再打开历史窗口也要带锁定
+    w.open_history()
+    assert w._history_win._locked is True
+
+    w.set_locked(False)
+    assert hw.restore_btn.isEnabled() is True
+    assert all(not item.dot.isHidden() for item in w._active_items.values())
+
+
+def test_escape_cancels_edit_instead_of_saving_or_deleting(app, tmp_path):
+    """Esc 放弃未提交改动;清空后按 Esc 不删旧任务;新建空任务按 Esc 不留空白行。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    task = store.add("原始内容")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+
+    item = w._active_items[task.id]
+    # 1. 修改文字后 Esc -> 保留原文
+    item.start_edit()
+    app.processEvents()
+    item.edit.setPlainText("改动但没提交")
+    QTest.keyClick(item.edit, Qt.Key_Escape)
+    app.processEvents()
+    assert store.get(task.id).text == "原始内容"
+    assert item.stack.currentIndex() == item._LABEL_PAGE
+
+    # 2. 清空文字后 Esc -> 不删除原任务
+    item.start_edit()
+    app.processEvents()
+    item.edit.setPlainText("")
+    QTest.keyClick(item.edit, Qt.Key_Escape)
+    app.processEvents()
+    assert task.id in w._active_items
+    assert store.get(task.id).deleted is False
+    assert store.get(task.id).text == "原始内容"
+    assert store.history_tasks() == []
+
+    # 3. Esc 之后再次编辑,Enter 仍能正常保存(守卫标志未卡住)
+    item.start_edit()
+    app.processEvents()
+    item.edit.setPlainText("真正保存")
+    QTest.keyClick(item.edit, Qt.Key_Return)
+    app.processEvents()
+    assert store.get(task.id).text == "真正保存"
+
+    # 4. 新建任务输入一半按 Esc -> 取消新建,不留历史也不留空白行
+    w.add_task()
+    app.processEvents()
+    new_item = [it for tid, it in w._active_items.items() if tid != task.id][0]
+    new_id = new_item.task.id
+    new_item.edit.setPlainText("打了一半不想写了")
+    QTest.keyClick(new_item.edit, Qt.Key_Escape)
+    app.processEvents()
+    assert store.get(new_id) is None
+    assert new_id not in w._active_items
+    assert store.history_tasks() == []
+    assert [t.id for t in store.active_tasks()] == [task.id]
+
+
+def _long_press_drag(app, item, drop_global):
+    lbl = item.label
+    press_global = lbl.mapToGlobal(lbl.rect().center())
+    press = QMouseEvent(
+        QEvent.MouseButtonPress,
+        QPointF(lbl.rect().center()),
+        QPointF(press_global),
+        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+    )
+    assert item.eventFilter(lbl, press) is True
+    QTest.qWait(item.LONG_PRESS_MS + 30)
+    assert item._dragging is True
+    move = QMouseEvent(
+        QEvent.MouseMove,
+        QPointF(lbl.mapFromGlobal(drop_global)),
+        QPointF(drop_global),
+        Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
+    )
+    assert item.eventFilter(lbl, move) is True
+    app.processEvents()
+    release = QMouseEvent(
+        QEvent.MouseButtonRelease,
+        QPointF(lbl.mapFromGlobal(drop_global)),
+        QPointF(drop_global),
+        Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+    )
+    assert item.eventFilter(lbl, release) is True
+    app.processEvents()
+
+
+def test_drag_only_child_small_jiggle_stays_in_group(app, tmp_path):
+    """唯一子项在原行内挪动几像素不应被拉出分组;拖过下一行中心才脱离。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    group = store.add("分组")
+    child = store.add("独生子项", parent_id=group.id)
+    other = store.add("顶层B")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+
+    it = w._active_items[child.id]
+    c = it.label.rect().center()
+    drop_near_self = it.label.mapToGlobal(QPoint(c.x(), c.y() + 5))
+    _long_press_drag(app, it, drop_near_self)
+    assert store.get(child.id).parent_id == group.id
+    assert w._active_items[child.id].level == 1
+
+    # 明确拖过下一个顶层行 B 的中线 -> 变成顶层任务
+    it_b = w._active_items[other.id]
+    drop_below_b = it_b.label.mapToGlobal(QPoint(10, int(it_b.label.height() * 0.85)))
+    _long_press_drag(app, w._active_items[child.id], drop_below_b)
+    assert store.get(child.id).parent_id is None
+
+
+def test_drag_child_can_be_appended_at_end_of_group(app, tmp_path):
+    """拖到某组最后一个子项之后、下一顶层行之前:归入这一组末尾。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    group = store.add("分组")
+    first_child = store.add("已有子项", parent_id=group.id)
+    other = store.add("下一组")
+    incoming = store.add("新加入的")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+
+    it_child = w._active_items[first_child.id]
+    drop_after_child = it_child.label.mapToGlobal(
+        QPoint(10, it_child.label.height() - 2),
+    )
+    _long_press_drag(app, w._active_items[incoming.id], drop_after_child)
+
+    assert store.get(incoming.id).parent_id == group.id
+    assert [t.id for t in store.ordered_active()] == [
+        group.id, first_child.id, incoming.id, other.id,
+    ]
+
+
+def test_privacy_mode_closes_open_editors_so_no_plaintext_remains(app, tmp_path):
+    """开启眼睛隐藏时收起正在编辑的行;空的新编辑行顺带清理不报错。"""
+    from sticky_tasks.task_item import TEXT_MASK
+
+    store = TaskStore(tmp_path / "tasks.json")
+    task = store.add("机密内容")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+
+    item = w._active_items[task.id]
+    item.start_edit()
+    app.processEvents()
+    item.edit.setPlainText("机密内容改")
+    w.set_text_hidden(True)
+    app.processEvents()
+
+    assert item.stack.currentIndex() == item._LABEL_PAGE
+    assert item.label.text() == TEXT_MASK
+    assert store.get(task.id).text == "机密内容改"
+    assert not item.edit.isVisibleTo(w)
+
+    # 隐私态下再开一个空任务编辑框,然后开关隐私也不抛字典遍历异常
+    w.set_text_hidden(False)
+    w.add_task()
+    app.processEvents()
+    w.set_text_hidden(True)
+    app.processEvents()
+    assert [t.text for t in store.active_tasks()] == ["机密内容改"]
+
+
+def test_window_starts_with_bad_typed_records_in_json(app, tmp_path):
+    """tasks.json 混入 text:null 等坏记录时仍能正常开窗显示好记录。"""
+    import json
+
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps([
+        {"id": "ok1", "text": "能显示"},
+        {"id": "bad1", "text": None},
+        {"id": "bad2", "text": 42},
+        {"id": "ok2", "text": "第二条"},
+    ], ensure_ascii=False), encoding="utf-8")
+    store = TaskStore(path)
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+    assert len(w._active_items) == 2
+    assert {t.text for t in store.active_tasks()} == {"能显示", "第二条"}
+
+
+def test_task_and_settings_save_failure_do_not_crash_ui(app, tmp_path, monkeypatch):
+    """写任务失败走提示且不抛穿 UI;写设置失败静默保留 dirty 下次重试。"""
+    import sticky_tasks.task_store as ts
+    from sticky_tasks import main_window as mw
+
+    store = TaskStore(tmp_path / "tasks.json")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    warnings = []
+    monkeypatch.setattr(mw.dialogs, "warning",
+                        lambda parent, title, text: warnings.append(text))
+
+    real_write = ts.atomic_write_text
+
+    def broken_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ts, "atomic_write_text", broken_write)
+    w.add_task()  # 不抛异常
+    assert len(warnings) == 1 and "disk full" in warnings[0]
+    w.add_task()  # 连续失败不重复轰炸弹窗
+    assert len(warnings) == 1
+
+    monkeypatch.setattr(ts, "atomic_write_text", real_write)
+    store.save()  # 成功后复位
+    monkeypatch.setattr(ts, "atomic_write_text", broken_write)
+    store.save()
+    assert len(warnings) == 2
+
+    # 设置保存写不进去(父路径被文件占用)也不抛异常
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    w._settings_path = blocker / "settings.json"
+    w._settings_dirty = True
+    w._flush_settings_save()
+    assert w._settings_dirty is True
+
+
+def test_install_shell_shows_immediately_when_tray_missing_on_force_show(monkeypatch):
+    """force_show 启动时托盘暂不可用也要立刻亮窗口;--tray 静默启动则继续后台等托盘。"""
+    import main as main_mod
+
+    availability = {"ok": False}
+    retries = []
+    fake_timers = type(
+        "FakeTimer", (), {"singleShot": staticmethod(lambda ms, cb: retries.append(cb))},
+    )
+
+    class FakeTray:
+        def __init__(self, window, icon):
+            self.window = window
+            self.notices = []
+
+        def notify(self, title, message):
+            self.notices.append((title, message))
+
+    monkeypatch.setattr(
+        main_mod.QSystemTrayIcon, "isSystemTrayAvailable",
+        staticmethod(lambda: availability["ok"]),
+    )
+    monkeypatch.setattr(main_mod, "TrayManager", FakeTray)
+    monkeypatch.setattr(main_mod, "QTimer", fake_timers)
+
+    class FakeWin:
+        def __init__(self):
+            self.tray = None
+            self.shown = False
+            self.attached = 0
+
+        def isVisible(self):
+            return self.shown
+
+        def show(self):
+            self.shown = True
+
+        def attach_tray(self, tray):
+            self.tray = tray
+            self.attached += 1
+
+    # 正常双击启动:立即显示窗口(尚未摘任务栏按钮),托盘就绪后重试补装托盘
+    win = FakeWin()
+    main_mod._install_shell(win, force_show=True, first_run=False)
+    assert win.shown is True
+    assert win.attached == 0
+    assert len(retries) == 1
+
+    availability["ok"] = True
+    retries.pop(0)()
+    assert win.attached == 1
+    assert win.tray is not None
+    assert win.shown is True
+
+    # --tray 静默启动:托盘不可用时先藏着等,托盘出现后装上并保持不弹窗
+    availability["ok"] = False
+    silent = FakeWin()
+    main_mod._install_shell(silent, force_show=False, first_run=True)
+    assert silent.shown is False
+    assert silent.attached == 0
+    cb = retries.pop(0)
+
+    availability["ok"] = True
+    cb()
+    assert silent.attached == 1
+    assert silent.shown is False
+    assert len(silent.tray.notices) == 1  # 首次运行气泡只弹一次
+
+
+# ---- 界面视觉与对比度回归 ----
+
+def _contrast_ratio(c1, c2) -> float:
+    def rel_lum(c):
+        vals = []
+        for v in (c.red(), c.green(), c.blue()):
+            s = v / 255.0
+            vals.append(s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2]
+
+    l1, l2 = sorted((rel_lum(c1), rel_lum(c2)), reverse=True)
+    return (l1 + 0.05) / (l2 + 0.05)
+
+
+def test_light_and_dark_themes_keep_muted_text_readable(app, tmp_path):
+    """浅色/深色主题下标题、底部标签对比度达标,底栏悬停不再写死近白色。"""
+    for bg, fg in (("#f2f2f4", "#2c2c32"), ("#1e2a22", "#e4f0e8")):
+        path = tmp_path / f"settings_{bg[1:]}.json"
+        AppSettings(bg_color=bg, text_color=fg).save(path)
+        store = TaskStore(tmp_path / f"tasks_{bg[1:]}.json")
+        store.add("示例任务")
+        w = MainWindow(store, settings_path=path)
+        w.show()
+        app.processEvents()
+
+        t = w.theme
+        assert _contrast_ratio(t.fixed_title_color, t.bg_color) >= 3.5
+        assert _contrast_ratio(t.fixed_footer_color, t.bg_color) >= 4.5
+        # 启动第一帧顶栏图标就要跟随主题色,不能等用户改一次设置才刷新
+        assert w.header.lock_btn._color == t.icon_color
+        assert w.header.pin_btn._accent == t.accent_color
+        qss = build_qss(t)
+        assert "#d0d0d8" not in qss  # 旧的浅色主题悬停隐形坑
+        assert f"QPushButton#footerBtn:hover {{ color: {t.text_color.name()}; }}" in qss
+        w._quitting = True
+
+
+def test_edit_mode_keeps_text_horizontal_position(app, tmp_path):
+    """进入编辑时编辑框文字 x 与 label 文字 x 对齐(偏差 <= 1px),多行不冒滚动条。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    task = store.add("核对报告中的预算明细")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(320, 460)
+    w.show()
+    app.processEvents()
+
+    item = w._active_items[task.id]
+    label_x = item.label.mapTo(item, QPoint(0, 0)).x()
+    item.start_edit()
+    app.processEvents()
+    edit_text_x = item.edit.viewport().mapTo(item, QPoint(0, 0)).x() + int(
+        item.edit.document().documentMargin(),
+    )
+    assert abs(edit_text_x - label_x) <= 1
+
+    item.edit.setPlainText("第一行内容\n第二行内容\n第三行内容")
+    app.processEvents()
+    assert item.edit.verticalScrollBar().maximum() == 0
+    w.resize(240, 460)
+    app.processEvents()
+    assert item.edit.verticalScrollBar().maximum() == 0
+
+
+def test_history_checkbox_real_mouse_click_toggles_and_delegate_agrees(app, tmp_path):
+    """自绘勾选框:model 勾选状态、delegate 绘制状态、真实鼠标点击三者一致。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    a = store.add("已完成的历史条目甲")
+    store.complete(a.id)
+    b = store.add("已删除的历史条目乙")
+    store.delete(b.id)
+
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    w.open_history()
+    hw = w._history_win
+    hw.show()
+    app.processEvents()
+
+    delegate = hw.tree.itemDelegate()
+    for i in range(hw.tree.topLevelItemCount()):
+        idx = hw.tree.model().index(i, 0)
+        item = hw.tree.topLevelItem(i)
+        item.setCheckState(0, Qt.Unchecked)
+        assert delegate.is_checked(idx) is False
+        item.setCheckState(0, Qt.Checked)
+        assert delegate.is_checked(idx) is True
+        item.setCheckState(0, Qt.Unchecked)
+        app.processEvents()
+
+    top = hw.tree.topLevelItem(0)
+    rect = hw.tree.visualItemRect(top)
+    check_pos = delegate._check_rect(rect).center().toPoint()
+    QTest.mouseClick(hw.tree.viewport(), Qt.LeftButton, pos=check_pos)
+    app.processEvents()
+    assert top.checkState(0) == Qt.Checked
+    assert len(hw._checked_ids()) == 1
+    assert hw.restore_btn.isEnabled() is True
+    assert hw.delete_btn.isEnabled() is True
+
+    # 再点一次勾选框取消勾选
+    rect = hw.tree.visualItemRect(top)
+    check_pos = delegate._check_rect(rect).center().toPoint()
+    QTest.mouseClick(hw.tree.viewport(), Qt.LeftButton, pos=check_pos)
+    app.processEvents()
+    assert top.checkState(0) == Qt.Unchecked
+    assert hw.restore_btn.isEnabled() is False
+
+    # 点击任务文字区域只选中行,不误改勾选
+    text_pos = QPoint(rect.left() + 110, rect.center().y())
+    QTest.mouseClick(hw.tree.viewport(), Qt.LeftButton, pos=text_pos)
+    app.processEvents()
+    assert top.checkState(0) == Qt.Unchecked
+
+
+def test_separator_sits_at_last_visible_row_of_group(app, tmp_path):
+    """展开分组时分割线落在末位子项下,折叠后收回父项下,位置随折叠同步切换。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    t1 = store.add("上一组顶层任务")
+    parent = store.add("分组父项")
+    c1 = store.add("子项一", parent_id=parent.id)
+    c2 = store.add("子项二", parent_id=parent.id)
+    t2 = store.add("下一组顶层任务")
+
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+
+    items = w._active_items
+    # 展开时:父项和子项一下面不画线,子项二下面画线
+    assert items[t1.id]._show_separator is True
+    assert items[parent.id]._show_separator is False
+    assert items[c1.id]._show_separator is False
+    assert items[c2.id]._show_separator is True
+    assert items[t2.id]._show_separator is True
+
+    # 末位子项的分割线左端与顶层文字列对齐,且高亮框上沿贴住行顶(不留缝隙)
+    child_left = items[c2.id]._separator_left()
+    parent_text_left = items[t2.id].stack.geometry().left()
+    assert abs(child_left - parent_text_left) <= 1
+    assert items[t2.id]._highlight_rect().top() == 0
+    assert items[t2.id].y() - (items[c2.id].y() + items[c2.id].height()) == 0
+
+    # 折叠父项后:分割线回到父项底部
+    w.on_toggle_collapse(parent.id)
+    app.processEvents()
+    assert items[parent.id]._show_separator is True
+    assert items[c2.id]._show_separator is False
+
+    # 再展开恢复
+    w.on_toggle_collapse(parent.id)
+    app.processEvents()
+    assert items[parent.id]._show_separator is False
+    assert items[c2.id]._show_separator is True
+

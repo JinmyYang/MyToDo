@@ -548,3 +548,92 @@ def test_restore_many_brings_parent_and_keeps_link(tmp_path):
     assert [t.id for t in store.ordered_active()] == [parent.id, first.id]
     # 兄弟项没被选中,继续留在已完成里
     assert [t.id for t in store.completed_tasks()] == [second.id]
+
+
+def test_restore_parent_keeps_previously_deleted_child_deleted(tmp_path):
+    """完成前先被单独删除的子项:恢复父项不能把它复活。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.delete(first.id)
+    store.complete(parent.id)
+
+    store.restore(parent.id)
+
+    assert store.get(first.id).deleted is True
+    assert store.get(first.id).completed is False
+    assert first.id not in [t.id for t in store.active_tasks()]
+    assert {t.id for t in store.active_tasks()} == {parent.id, second.id}
+
+
+def test_restore_parent_keeps_child_deleted_from_completed_deleted(tmp_path):
+    """先单独完成、后来又在已完成栏删除的子项:恢复父项也不能把它复活。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.complete(first.id)
+    store.delete(first.id)
+    store.complete(parent.id)
+
+    store.restore(parent.id)
+
+    assert store.get(first.id).deleted is True
+    assert {t.id for t in store.active_tasks()} == {parent.id, second.id}
+
+
+def test_restore_many_restores_selected_and_parents_only(tmp_path):
+    """历史窗口按勾选恢复:只带回勾选项与必要上级,不顺手带回未勾选的子项。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent, first, second = _group(store)
+    store.complete(first.id)          # 更早单独完成
+    store.complete(parent.id)         # 父项和 second 同批完成
+
+    store.restore_many([parent.id])
+    assert {t.id for t in store.active_tasks()} == {parent.id}
+
+    store.restore_many([second.id])
+    assert {t.id for t in store.active_tasks()} == {parent.id, second.id}
+    assert store.get(first.id).completed is True
+
+
+def test_load_skips_invalid_field_types_and_duplicate_ids(tmp_path):
+    """合法 JSON 但字段类型坏(null text 等)的记录不能带进运行期把启动弄崩。"""
+    import json
+
+    p = tmp_path / "tasks.json"
+    p.write_text(json.dumps([
+        {"id": "good1", "text": "好任务"},
+        {"id": "bad-null", "text": None},
+        {"id": "bad-int", "text": 123},
+        {"id": None, "text": "空id"},
+        {"id": "", "text": "空字符串id"},
+        {"id": "good1", "text": "重复id"},
+        "纯字符串不是对象",
+        {"id": "bad-parent", "text": "坏parent", "parent_id": 123},
+        {"id": "good2", "text": "另一条好任务"},
+    ], ensure_ascii=False), encoding="utf-8")
+
+    store = TaskStore(p)
+    assert [t.id for t in store.tasks] == ["good1", "good2"]
+    assert all(isinstance(t.text, str) and t.text.strip() for t in store.tasks)
+
+
+def test_save_failure_reports_via_callback_without_raising(tmp_path, monkeypatch):
+    """写盘 OSError 不向上抛穿 Qt 槽函数,改走回调并在下次成功保存后复位。"""
+    import sticky_tasks.task_store as ts
+
+    real_write = ts.atomic_write_text
+    store = TaskStore(tmp_path / "tasks.json")
+    events = []
+    store.on_save_error = events.append
+
+    def broken_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ts, "atomic_write_text", broken_write)
+    store.add("存不下")  # 不应抛异常
+    assert store.save_error is not None and "disk full" in store.save_error
+    assert events == [store.save_error]
+
+    monkeypatch.setattr(ts, "atomic_write_text", real_write)
+    store.save()
+    assert store.save_error is None
+    assert events[-1] is None

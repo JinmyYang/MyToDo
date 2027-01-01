@@ -55,12 +55,17 @@ _TRANSLATIONS = {
         "app.start_anyway": "仍要启动",
         "app.crash": "程序遇到了意外错误。\n错误详情已记录到 %APPDATA%\\MyToDo\\crash.log，反馈问题时请附带该文件。",
         "app.data_warning": "本地数据提示",
+        "app.save_failed": (
+            "任务保存失败，最近的修改可能在重启后丢失。\n\n"
+            "原因：{error}\n\n请检查数据目录权限与磁盘剩余空间。"
+        ),
         "app.data_readonly": (
             "数据目录 {path} 不可写，任务的任何修改都不会被保存。\n\n"
             "请检查该目录的权限，或换一个能写该目录的账户/环境启动。"
         ),
         "main.new_tooltip": "新建任务 (Ctrl+N)",
-        "main.empty_hint": "暂无任务 —— 点击上方 + 或按 Ctrl+N 新建",
+        "main.new_task_inline": "新建任务",
+        "main.empty_hint": "暂无任务，点上方「新建任务」或按 Ctrl+N 开始",
         "main.completed_count": "已完成  {n}",
         "main.settings_tooltip": "设置",
         "main.lock_tooltip": "{action} (Ctrl+L)",
@@ -106,6 +111,14 @@ _TRANSLATIONS = {
         # ---- 设置窗口 ----
         "settings.title": "设置",
         "settings.presets": "预设",
+        "settings.custom_short": "自",
+        "settings.font_preview": "Aa 字体预览",
+        "settings.preset_deep_space": "深空",
+        "settings.preset_warm_night": "暖夜",
+        "settings.preset_forest": "森林",
+        "settings.preset_ocean": "海洋",
+        "settings.preset_lavender": "薰衣草",
+        "settings.preset_snow": "素白",
         "settings.bg_color": "背景颜色",
         "settings.text_color": "字体颜色",
         "settings.font": "字体",
@@ -149,13 +162,18 @@ _TRANSLATIONS = {
         "app.start_anyway": "Start anyway",
         "app.crash": "An unexpected error occurred.\nDetails were saved to %APPDATA%\\MyToDo\\crash.log — please attach it when reporting.",
         "app.data_warning": "Local Data Notice",
+        "app.save_failed": (
+            "Could not save tasks. Recent changes may be lost after a restart.\n\n"
+            "Reason: {error}\n\nCheck folder permissions and free disk space."
+        ),
         "app.data_readonly": (
             "The data folder {path} is not writable — nothing you change will "
             "be saved.\n\nCheck its permissions, or start from an account or "
             "environment that can write there."
         ),
         "main.new_tooltip": "New task (Ctrl+N)",
-        "main.empty_hint": "No tasks — click + above or press Ctrl+N",
+        "main.new_task_inline": "New task",
+        "main.empty_hint": "No tasks yet — click New task above or press Ctrl+N",
         "main.completed_count": "Completed  {n}",
         "main.settings_tooltip": "Settings",
         "main.lock_tooltip": "{action} (Ctrl+L)",
@@ -201,6 +219,14 @@ _TRANSLATIONS = {
         # ---- Settings window ----
         "settings.title": "Settings",
         "settings.presets": "Presets",
+        "settings.custom_short": "My",
+        "settings.font_preview": "Aa Preview",
+        "settings.preset_deep_space": "Deep space",
+        "settings.preset_warm_night": "Warm night",
+        "settings.preset_forest": "Forest",
+        "settings.preset_ocean": "Ocean",
+        "settings.preset_lavender": "Lavender",
+        "settings.preset_snow": "Snow",
         "settings.bg_color": "Background color",
         "settings.text_color": "Text color",
         "settings.font": "Font",
