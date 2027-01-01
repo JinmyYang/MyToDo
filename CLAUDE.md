@@ -124,6 +124,14 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/test_gui_smoke.py -v
 → GitHub Release,tag 用 `v{版本号}`,附件名必须是 `MyToDo-Setup-v{版本号}.exe`
 (官网直链和应用内自动更新都按这个名字拼地址,改名会让两者同时失效)。
 
+### 官网与 README 截图(docs/img/)
+
+只在**发新版本之后**才更新截图(开发中途、发版前准备阶段都不要动),且截图必须跟随最新已发布版本
+(界面样式、交互细节、设置页底部版本号都要与当期 Release 一致)。
+在已发布的对应版本代码上运行 `python scripts/render_docs_screenshots.py`
+(offscreen 渲染真实控件,不弹窗、不动真实鼠标、数据写临时目录;8 张场景图,不动 `icon.png`),
+检查效果后提交并推送 `master`(GitHub Pages 官网与 README 自动引用)。
+
 ## 环境备注
 
 - 操作系统: Windows 11,Shell 为 Git Bash(POSIX 语法)。
