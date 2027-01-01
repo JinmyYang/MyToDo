@@ -69,12 +69,14 @@ def _writable(target: Path) -> bool:
 
 
 def _copy_data_files(source: Path, target: Path) -> None:
-    """换目录时把已有数据带过去,免得用户以为任务丢了。"""
+    """换目录时把较新的数据带过去,免得用户以为任务丢了(不覆盖更新的目标文件)。"""
     for name in _DATA_FILES:
         src, dst = source / name, target / name
-        if dst.exists() or not src.is_file():
+        if not src.is_file():
             continue
         try:
+            if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+                continue
             shutil.copy2(src, dst)
         except OSError:
             pass
@@ -85,6 +87,7 @@ def resolve_data_dir() -> Path:
 
     %APPDATA% 在某些受限环境(受限令牌、安全软件、只读配置目录)里
     写不进去;那时退回程序目录旁的 data/,并复制过去已有数据。
+    之后 %APPDATA% 恢复可写时,会把 data/ 里更新的数据并回主目录再用主目录。
     也可用 MYTODO_DATA_DIR 显式指定。
     """
     override = os.environ.get("MYTODO_DATA_DIR")
@@ -93,9 +96,10 @@ def resolve_data_dir() -> Path:
         target.mkdir(parents=True, exist_ok=True)
         return target
     primary = data_dir()
-    if _writable(primary):
-        return primary
     fallback = software_dir() / "data"
+    if _writable(primary):
+        _copy_data_files(fallback, primary)
+        return primary
     try:
         fallback.mkdir(parents=True, exist_ok=True)
     except OSError:

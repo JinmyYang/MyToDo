@@ -1,5 +1,6 @@
 """软件目录与数据路径测试。"""
 
+import os
 import sys
 
 from sticky_tasks import app_paths
@@ -75,3 +76,43 @@ def test_resolve_data_dir_keeps_primary_when_writable(monkeypatch, tmp_path):
     monkeypatch.setattr(app_paths, "data_dir", lambda: primary)
     monkeypatch.setattr(app_paths, "_writable", lambda target: True)
     assert app_paths.resolve_data_dir() == primary
+
+
+def _write_at(path, text, mtime):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+
+
+def test_resolve_data_dir_merges_newer_fallback_back_when_primary_recovers(monkeypatch, tmp_path):
+    """%APPDATA% 恢复可写后,把回退目录里更新的数据并回主目录,且不盖掉主目录更新的文件。"""
+    primary = tmp_path / "appdata" / "MyToDo"
+    fallback = tmp_path / "prog" / "data"
+    _write_at(primary / "tasks.json", "old-tasks", 1000)
+    _write_at(fallback / "tasks.json", "newer-tasks-in-fallback", 2000)
+    _write_at(primary / "settings.json", "newer-settings-in-primary", 3000)
+    _write_at(fallback / "settings.json", "old-settings", 2000)
+
+    monkeypatch.setattr(app_paths, "data_dir", lambda: primary)
+    monkeypatch.setattr(app_paths, "software_dir", lambda: tmp_path / "prog")
+    monkeypatch.setattr(app_paths, "_writable", lambda target: target == primary)
+
+    assert app_paths.resolve_data_dir() == primary
+    assert (primary / "tasks.json").read_text(encoding="utf-8") == "newer-tasks-in-fallback"
+    assert (primary / "settings.json").read_text(encoding="utf-8") == "newer-settings-in-primary"
+    assert (fallback / "tasks.json").exists()  # 只复制,不删回退目录原文件
+
+
+def test_resolve_data_dir_refreshes_stale_fallback_on_second_fallback(monkeypatch, tmp_path):
+    """第二次退回 data/ 时,主目录里更新的任务要刷新掉回退目录的旧副本。"""
+    primary = tmp_path / "appdata" / "MyToDo"
+    fallback = tmp_path / "prog" / "data"
+    _write_at(primary / "tasks.json", "latest-tasks", 3000)
+    _write_at(fallback / "tasks.json", "stale-tasks", 1000)
+
+    monkeypatch.setattr(app_paths, "data_dir", lambda: primary)
+    monkeypatch.setattr(app_paths, "software_dir", lambda: tmp_path / "prog")
+    monkeypatch.setattr(app_paths, "_writable", lambda target: False)
+
+    assert app_paths.resolve_data_dir() == fallback
+    assert (fallback / "tasks.json").read_text(encoding="utf-8") == "latest-tasks"

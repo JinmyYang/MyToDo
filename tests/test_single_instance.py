@@ -127,3 +127,58 @@ def test_notify_rejects_pipe_without_event_loop(app, tmp_path):
         assert _notify_from_subprocess(app, tmp_path, attempts=1, wait_ms=150) is False
     finally:
         server.close()
+
+
+def test_main_early_wake_bridged_once_without_leaking_listener(app, monkeypatch, tmp_path):
+    """启动早期收到唤醒在窗口建成后补显示一次;之后每次唤醒只触发一次 window.wake。"""
+    from types import SimpleNamespace
+
+    import main as entry
+
+    monkeypatch.setattr(entry, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(entry, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(entry, "TASKS_FILE", tmp_path / "tasks.json")
+    monkeypatch.setattr(entry, "STARTUP_LOG", tmp_path / "startup.log")
+    monkeypatch.setattr(entry, "ensure_app_chrome", lambda app: None)
+    monkeypatch.setattr(entry, "_install_qt_translator", lambda app, lang: None)
+    monkeypatch.setattr(entry, "_install_shell", lambda *args: None)
+    monkeypatch.setattr(entry.auto_start, "heal_path", lambda: None)
+    monkeypatch.setenv("STICKY_SKIP_SINGLE_INSTANCE", "1")
+
+    channel = InstanceChannel(tmp_path)
+    monkeypatch.setattr(entry, "InstanceChannel", lambda data_dir: channel)
+
+    fake_app = SimpleNamespace(
+        setApplicationName=lambda name: None,
+        setQuitOnLastWindowClosed=lambda flag: None,
+        setWindowIcon=lambda icon: None,
+        exec=lambda: 0,
+    )
+    monkeypatch.setattr(entry, "QApplication", lambda argv: fake_app)
+    monkeypatch.setattr(entry.sys, "exit", lambda code: None)
+
+    windows = []
+
+    class _FakeWindow:
+        def __init__(self, store, settings_path):
+            self.wake_calls = 0
+            self.tray = None
+            # 模拟窗口构建期间(事件循环尚未起来/刚起步)又来了一次唤醒
+            channel.show_requested.emit()
+            windows.append(self)
+
+        def wake(self):
+            self.wake_calls += 1
+
+    monkeypatch.setattr(entry, "MainWindow", _FakeWindow)
+
+    entry.main()
+
+    assert len(windows) == 1
+    win = windows[0]
+    assert win.wake_calls == 1  # 窗口建成前的那次唤醒被合并补显示一次
+
+    for _ in range(5):
+        channel.show_requested.emit()
+    app.processEvents()
+    assert win.wake_calls == 6  # 之后每次唤醒恰好一次,临时监听已断开不再累积

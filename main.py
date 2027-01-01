@@ -189,7 +189,11 @@ def main():
     # 唤醒信号可能在主窗口建成之前就到了(通道先于窗口开始监听),
     # 先记一笔,等窗口建好再补一次显示
     pending_wake = []
-    channel.show_requested.connect(lambda: pending_wake.append(1))
+
+    def _remember_early_wake():
+        pending_wake.append(1)
+
+    channel.show_requested.connect(_remember_early_wake)
     if not os.environ.get("STICKY_SKIP_SINGLE_INSTANCE"):
         guard = SingleInstance(DATA_DIR)
         wait_ms = 5000 if "--restarting" in sys.argv else 0
@@ -226,8 +230,11 @@ def main():
             _log("wake channel listen failed")
     store = TaskStore(TASKS_FILE)
     window = MainWindow(store, settings_path=SETTINGS_FILE)
+    # 窗口已就绪:摘掉临时监听再接 window.wake,避免每次唤醒都往 pending_wake 里堆
+    channel.show_requested.disconnect(_remember_early_wake)
     channel.show_requested.connect(window.wake)
     if pending_wake:
+        pending_wake.clear()
         window.wake()
     _install_shell(window, force_show, first_run)
     if not data_writable:
