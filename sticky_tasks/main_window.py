@@ -21,7 +21,7 @@ from . import APP_NAME
 from . import dialogs
 from .i18n import t
 from .task_store import TaskStore
-from .task_item import TaskItem
+from .task_item import TaskItem, GRIP_WIDTH, ROW_LEFT_PAD, ROW_SPACING
 from .completed_panel import CompletedPanel
 from .app_paths import SETTINGS_FILE
 from .app_settings import AppSettings, Theme, _mix
@@ -517,7 +517,9 @@ class _InlineAddButton(QPushButton):
         pen = QPen(fg, 1.7)
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
-        cx, cy, r = 21.0, h / 2.0, 4.8  # x=21 与上方圆点中心(12+18/2)对齐
+        dot_left = ROW_LEFT_PAD + GRIP_WIDTH + ROW_SPACING
+        text_left = float(dot_left + 18 + ROW_SPACING)
+        cx, cy, r = dot_left + 9.0, h / 2.0, 4.8  # cx 与上方圆点中心对齐
         p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy))
         p.drawLine(QPointF(cx, cy - r), QPointF(cx, cy + r))
 
@@ -526,7 +528,7 @@ class _InlineAddButton(QPushButton):
         p.setFont(font)
         p.setPen(QPen(acc if self._hovered else ico))
         p.drawText(
-            QRectF(40.0, 0.0, max(0, w - 48.0), h),
+            QRectF(text_left, 0.0, max(0.0, w - text_left - 10.0), h),
             Qt.AlignLeft | Qt.AlignVCenter,
             self.text(),
         )

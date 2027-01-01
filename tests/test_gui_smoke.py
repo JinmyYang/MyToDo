@@ -385,31 +385,32 @@ def test_grip_drag_reorders_tasks_and_persists(app):
         item = w._active_items[first.id]
         target = w._active_items[third.id]
         win_pos = QPoint(w.pos())
-        grip = QPoint(6, item.height() // 2)
-        assert item.childAt(grip) is None
-        press_global = item.mapToGlobal(grip)
+        handle = item.grip
+        assert handle.cursor().shape() == Qt.OpenHandCursor
+        grip_local = handle.rect().center()
+        press_global = handle.mapToGlobal(grip_local)
         press = QMouseEvent(
             QEvent.MouseButtonPress,
-            QPointF(grip),
+            QPointF(grip_local),
             QPointF(press_global),
             Qt.LeftButton,
             Qt.LeftButton,
             Qt.NoModifier,
         )
-        QApplication.sendEvent(item, press)
+        QApplication.sendEvent(handle, press)
         assert item._dragging is False
         assert QApplication.overrideCursor() is None
 
         drop_global = target.mapToGlobal(QPoint(target.width() // 2, target.height() + 8))
         move = QMouseEvent(
             QEvent.MouseMove,
-            QPointF(item.mapFromGlobal(drop_global)),
+            QPointF(handle.mapFromGlobal(drop_global)),
             QPointF(drop_global),
             Qt.NoButton,
             Qt.LeftButton,
             Qt.NoModifier,
         )
-        QApplication.sendEvent(item, move)
+        QApplication.sendEvent(handle, move)
         app.processEvents()
         assert item._dragging is True
         assert QApplication.overrideCursor() is not None
@@ -419,13 +420,13 @@ def test_grip_drag_reorders_tasks_and_persists(app):
 
         release = QMouseEvent(
             QEvent.MouseButtonRelease,
-            QPointF(item.mapFromGlobal(drop_global)),
+            QPointF(handle.mapFromGlobal(drop_global)),
             QPointF(drop_global),
             Qt.LeftButton,
             Qt.NoButton,
             Qt.NoModifier,
         )
-        QApplication.sendEvent(item, release)
+        QApplication.sendEvent(handle, release)
         app.processEvents()
         assert item._dragging is False
         assert QApplication.overrideCursor() is None
@@ -1560,8 +1561,9 @@ def test_drag_persists_when_last_moves_do_not_change_order(app):
 
         dragged = w._active_items[row_c.id]
         target = w._active_items[row_b.id]
-        grip = QPoint(6, dragged.height() // 2)
-        press_global = dragged.mapToGlobal(grip)
+        handle = dragged.grip
+        grip = handle.rect().center()
+        press_global = handle.mapToGlobal(grip)
         press = QMouseEvent(
             QEvent.MouseButtonPress,
             QPointF(grip),
@@ -1570,7 +1572,7 @@ def test_drag_persists_when_last_moves_do_not_change_order(app):
             Qt.LeftButton,
             Qt.NoModifier,
         )
-        QApplication.sendEvent(dragged, press)
+        QApplication.sendEvent(handle, press)
         assert dragged._dragging is False
 
         drop_global = target.mapToGlobal(QPoint(target.width() // 2, target.height() // 4))
@@ -1582,13 +1584,13 @@ def test_drag_persists_when_last_moves_do_not_change_order(app):
             )
             move = QMouseEvent(
                 QEvent.MouseMove,
-                QPointF(dragged.mapFromGlobal(pos)),
+                QPointF(handle.mapFromGlobal(pos)),
                 QPointF(pos),
                 Qt.NoButton,
                 Qt.LeftButton,
                 Qt.NoModifier,
             )
-            QApplication.sendEvent(dragged, move)
+            QApplication.sendEvent(handle, move)
             app.processEvents()
 
         assert dragged._dragging is True
@@ -1596,24 +1598,24 @@ def test_drag_persists_when_last_moves_do_not_change_order(app):
         for _ in range(2):
             move = QMouseEvent(
                 QEvent.MouseMove,
-                QPointF(dragged.mapFromGlobal(drop_global)),
+                QPointF(handle.mapFromGlobal(drop_global)),
                 QPointF(drop_global),
                 Qt.NoButton,
                 Qt.LeftButton,
                 Qt.NoModifier,
             )
-            QApplication.sendEvent(dragged, move)
+            QApplication.sendEvent(handle, move)
             app.processEvents()
 
         release = QMouseEvent(
             QEvent.MouseButtonRelease,
-            QPointF(dragged.mapFromGlobal(drop_global)),
+            QPointF(handle.mapFromGlobal(drop_global)),
             QPointF(drop_global),
             Qt.LeftButton,
             Qt.NoButton,
             Qt.NoModifier,
         )
-        QApplication.sendEvent(dragged, release)
+        QApplication.sendEvent(handle, release)
         app.processEvents()
 
         assert [it.task.text for it in w._ordered_task_items()] == ["A", "C", "B", "D"]
@@ -2006,38 +2008,34 @@ def test_escape_cancels_edit_instead_of_saving_or_deleting(app, tmp_path):
 
 
 def _grip_drag(app, item, drop_global):
-    """从行左缘握把(非文字背景)按下并拖到目标位置后松开。"""
-    _grip_drag_from(app, item, QPoint(6, item.height() // 2), drop_global)
-
-
-def _grip_drag_from(app, item, press_local, drop_global):
-    """从指定的行内非文字背景点按下并拖到目标位置后松开。"""
-    assert item.childAt(press_local) is None, "按下点必须落在 TaskItem 背景上,不被子控件覆盖"
-    press_global = item.mapToGlobal(press_local)
+    """从左侧专用拖拽手柄按下并拖到目标位置后松开。"""
+    handle = item.grip
+    press_local = handle.rect().center()
+    press_global = handle.mapToGlobal(press_local)
     press = QMouseEvent(
         QEvent.MouseButtonPress,
         QPointF(press_local),
         QPointF(press_global),
         Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
     )
-    QApplication.sendEvent(item, press)
+    QApplication.sendEvent(handle, press)
     assert item._dragging is False
     move = QMouseEvent(
         QEvent.MouseMove,
-        QPointF(item.mapFromGlobal(drop_global)),
+        QPointF(handle.mapFromGlobal(drop_global)),
         QPointF(drop_global),
         Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
     )
-    QApplication.sendEvent(item, move)
+    QApplication.sendEvent(handle, move)
     app.processEvents()
     assert item._dragging is True
     release = QMouseEvent(
         QEvent.MouseButtonRelease,
-        QPointF(item.mapFromGlobal(drop_global)),
+        QPointF(handle.mapFromGlobal(drop_global)),
         QPointF(drop_global),
         Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
     )
-    QApplication.sendEvent(item, release)
+    QApplication.sendEvent(handle, release)
     app.processEvents()
     assert item._dragging is False
 
@@ -2053,12 +2051,12 @@ def test_drag_only_child_small_jiggle_stays_in_group(app, tmp_path):
     app.processEvents()
 
     it = w._active_items[child.id]
-    start_y = max(2, int(it.height() * 0.2))
-    drop_near_self = it.mapToGlobal(QPoint(6, int(it.height() * 0.8)))
+    press_local = QPoint(it.grip.width() // 2, 2)
+    press_global = it.grip.mapToGlobal(press_local)
+    drop_near_self = it.mapToGlobal(QPoint(6, it.height() - 4))
     # 保证起点与终点距离超过系统拖拽阈值,确实进入拖拽但落点仍在本行槽位内
-    press_local = QPoint(6, start_y)
-    assert (drop_near_self - it.mapToGlobal(press_local)).manhattanLength() > QApplication.startDragDistance()
-    _grip_drag_from(app, it, press_local, drop_near_self)
+    assert (drop_near_self - press_global).manhattanLength() > QApplication.startDragDistance()
+    _grip_drag(app, it, drop_near_self)
     assert store.get(child.id).parent_id == group.id
     assert w._active_items[child.id].level == 1
 
@@ -2440,7 +2438,8 @@ def test_label_drag_selects_text_without_edit_sort_or_window_move(app, tmp_path)
     win_pos = QPoint(w.pos())
     order_before = [t.id for t in store.ordered_active()]
     assert item.label.cursor().shape() == Qt.IBeamCursor
-    assert item.cursor().shape() == Qt.OpenHandCursor
+    assert item.cursor().shape() == Qt.ArrowCursor
+    assert item.grip.cursor().shape() == Qt.OpenHandCursor
 
     y_mid = item.label.height() // 2
     _label_drag(item, (2, y_mid), (min(item.label.width() - 4, 110), y_mid))
@@ -2526,6 +2525,7 @@ def test_double_click_enters_edit_but_locked_only_selects(app, tmp_path):
     app.processEvents()
     assert item.label.cursor().shape() == Qt.IBeamCursor
     assert item.cursor().shape() == Qt.ArrowCursor
+    assert item.grip.isVisible() is False
 
     _label_drag(item, (2, item.label.height() // 2), (70, item.label.height() // 2))
     assert item.label.hasSelectedText() is True
@@ -2558,16 +2558,18 @@ def test_double_click_enters_edit_but_locked_only_selects(app, tmp_path):
 
     w.set_locked(False)
     app.processEvents()
-    assert item.cursor().shape() == Qt.OpenHandCursor
+    assert item.cursor().shape() == Qt.ArrowCursor
+    assert item.grip.isVisible() is True
+    assert item.grip.cursor().shape() == Qt.OpenHandCursor
 
 
-def test_row_gap_and_padding_grab_tasks_never_window(app, tmp_path):
-    """任务行之间的上下留白/握把/圆点旁间隙:抓手光标、拖任务排序、绝不拖动窗口。"""
+def test_only_handle_drags_tasks_and_row_background_stays_neutral(app, tmp_path):
+    """张开手掌只在左侧手柄出现;行其它留白处为普通箭头,按下拖动不排序也不动窗口。"""
     path = tmp_path / "tasks.json"
     store = TaskStore(path)
     t1 = store.add("甲任务")
-    store.add("乙任务")
-    store.add("丙任务")
+    t2 = store.add("乙任务")
+    t3 = store.add("丙任务")
     w = MainWindow(store, settings_path=tmp_path / "settings.json")
     w.move(200, 150)
     w.resize(340, 460)
@@ -2576,66 +2578,55 @@ def test_row_gap_and_padding_grab_tasks_never_window(app, tmp_path):
 
     item = w._active_items[t1.id]
     h = item.height()
+    g_right = item.grip.geometry().right()
+    d_left = item.dot.geometry().left()
+    between_grip_dot = (g_right + d_left) // 2
     candidates = [
-        QPoint(6, h // 2),                              # 左缘握把条
-        QPoint(item.width() // 2, 2),                   # 行上留白
-        QPoint(item.width() // 2, h - 2),               # 两任务之间的下留白
-        QPoint(item.dot.geometry().right() + 4, h // 2),  # 圆点与文字之间的间隙
+        QPoint(3, h // 2),                                   # 手柄左侧边距
+        QPoint(between_grip_dot, h // 2),                    # 手柄与圆点之间间隙
+        QPoint(item.width() // 2, 2),                        # 行上留白
+        QPoint(item.width() // 2, h - 2),                    # 两任务之间的下留白
+        QPoint(item.dot.geometry().right() + 3, h // 2),     # 圆点与文字之间间隙
     ]
     for pt in candidates:
         assert item.rect().contains(pt)
         assert item.childAt(pt) is None, f"{pt} 应落在 TaskItem 背景而非子控件上"
+        assert item.cursor().shape() == Qt.ArrowCursor, f"{pt} 处行背景不得显示张开手掌"
 
+    order_before = [t.id for t in store.active_tasks()]
+    win_pos = QPoint(w.pos())
     for pt in candidates:
-        assert item.cursor().shape() == Qt.OpenHandCursor
-        win_pos = QPoint(w.pos())
         g0 = item.mapToGlobal(pt)
-        g1 = QPoint(g0.x(), g0.y() + 24)
+        g1 = QPoint(g0.x(), g0.y() + 28)
         QApplication.sendEvent(item, QMouseEvent(
             QEvent.MouseButtonPress, QPointF(pt), QPointF(g0),
             Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
         ))
-        assert item._dragging is False
-        assert w._drag_pos is None
         QApplication.sendEvent(item, QMouseEvent(
             QEvent.MouseMove, QPointF(item.mapFromGlobal(g1)), QPointF(g1),
             Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
         ))
         app.processEvents()
-        assert item._dragging is True, f"在 {pt} 按下移动应拖动任务"
-        assert QApplication.overrideCursor().shape() == Qt.ClosedHandCursor
+        assert item._dragging is False, f"非手柄位置 {pt} 不得触发任务拖拽"
+        assert QApplication.overrideCursor() is None
         assert w._drag_pos is None and w.pos() == win_pos, f"在 {pt} 拖动不得移动窗口"
         QApplication.sendEvent(item, QMouseEvent(
             QEvent.MouseButtonRelease, QPointF(item.mapFromGlobal(g1)), QPointF(g1),
             Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
         ))
         app.processEvents()
-        assert item._dragging is False
-        assert QApplication.overrideCursor() is None
+        assert item._press_global_pos is None
+        assert [t.id for t in store.active_tasks()] == order_before
         assert w.pos() == win_pos
 
-    # 每次落盘后 store、磁盘和界面行序三者一致
-    assert [t.id for t in store.active_tasks()] == [it.task.id for it in w._ordered_task_items()]
-    assert [t.id for t in TaskStore(path).active_tasks()] == [
-        it.task.id for it in w._ordered_task_items()
-    ]
-
-    # 单击行背景(不移动)不触发排序、不改窗口位置、不留选中态
-    order_now = [t.id for t in store.active_tasks()]
-    win_pos = QPoint(w.pos())
-    pt = QPoint(6, item.height() // 2)
-    g = item.mapToGlobal(pt)
-    QApplication.sendEvent(item, QMouseEvent(
-        QEvent.MouseButtonPress, QPointF(pt), QPointF(g),
-        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
-    ))
-    QApplication.sendEvent(item, QMouseEvent(
-        QEvent.MouseButtonRelease, QPointF(pt), QPointF(g),
-        Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
-    ))
-    app.processEvents()
-    assert item._dragging is False and item._press_global_pos is None
-    assert [t.id for t in store.active_tasks()] == order_now
+    # 正对照:同样距离拖左侧手柄确实改变顺序并落盘,且全程不移动窗口
+    third_row = w._active_items[t3.id]
+    drop_below = third_row.mapToGlobal(QPoint(20, third_row.height() + 8))
+    _grip_drag(app, item, drop_below)
+    new_order = [t.id for t in store.active_tasks()]
+    assert new_order == [t2.id, t3.id, t1.id]
+    assert [t.id for t in TaskStore(path).active_tasks()] == new_order
+    assert [it.task.id for it in w._ordered_task_items()] == new_order
     assert w.pos() == win_pos
 
 

@@ -18,6 +18,9 @@ ZWSP = "​"  # 零宽空格 U+200B,提供 QLabel 任意字符处的断行点
 TEXT_MASK = "•••"  # 隐藏任务内容时的固定掩码:不泄露字数与行数
 
 CHILD_INDENT = 16  # 子项相对父项的缩进宽度(与父项圆点直径同量级)
+GRIP_WIDTH = 16    # 行左侧专用拖拽手柄的宽度
+ROW_LEFT_PAD = 12  # 行内容左边距(与右边距一致,锁定态文字不偏心)
+ROW_SPACING = 8    # 手柄/圆点/文字之间的横向间距
 
 
 def wrap_for_label(text):
@@ -279,6 +282,101 @@ class PlusButton(QWidget):
         super().mousePressEvent(event)
 
 
+class GripButton(QWidget):
+    """行左侧专用拖拽手柄。
+
+    整行只有这里显示张开手掌光标,也只有从这里按下拖动才会触发排序/换组;
+    手柄吃满行内容高度(点击目标大),锁定态隐藏。
+    """
+
+    def __init__(self, item):
+        super().__init__(item)
+        self._item = item
+        self._hovered = False
+        self._color = QColor("#8e9099")
+        self._hover_bg = QColor(255, 255, 255, 22)
+        self.setFixedWidth(GRIP_WIDTH)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.setCursor(QCursor(Qt.OpenHandCursor))
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setMouseTracking(True)
+        self.setToolTip(t("task.drag_handle"))
+
+    def set_theme(self, theme: Theme):
+        self._color = theme.icon_color
+        self._hover_bg = QColor(
+            theme.highlight_color.red(), theme.highlight_color.green(),
+            theme.highlight_color.blue(), theme.highlight_color.alpha() + 14,
+        )
+        self.update()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self._hovered and not self._item._dragging:
+            p.setPen(Qt.NoPen)
+            p.setBrush(self._hover_bg)
+            p.drawRoundedRect(
+                QRectF(self.rect()).adjusted(1.0, 2.0, -1.0, -2.0), 4, 4
+            )
+        c = self._color
+        alpha = 230 if self._hovered else 125
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(c.red(), c.green(), c.blue(), alpha))
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        for dx in (-2.4, 2.4):
+            for dy in (-4.2, 0.0, 4.2):
+                p.drawEllipse(QPointF(cx + dx, cy + dy), 1.05, 1.05)
+        p.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and not self._item._locked:
+            self._item._grip_press(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._item._press_global_pos is not None or self._item._dragging:
+            self._item._grip_move(
+                event.globalPosition().toPoint(), bool(event.buttons() & Qt.LeftButton)
+            )
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and (
+            self._item._press_global_pos is not None or self._item._dragging
+        ):
+            self._item._finish_drag_gesture()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def event(self, event):
+        if event.type() == QEvent.UngrabMouse and (
+            self._item._press_global_pos is not None or self._item._dragging
+        ):
+            self._item._finish_drag_gesture()
+        return super().event(event)
+
+    def hideEvent(self, event):
+        if self._item._press_global_pos is not None or self._item._dragging:
+            self._item._finish_drag_gesture()
+        super().hideEvent(event)
+
+
 class _TaskLabel(QLabel):
     """支持直接框选的只读任务文本:在鼠标操作或程序改选后通知选中状态变化。"""
 
@@ -308,8 +406,9 @@ class TaskItem(QWidget):
     - 圆点 → 点击完成(completed);箭头 → 折叠;行尾加号 → 新建子项
     - 文字(label,IBeam 光标)→ 左键直接框选文字(Ctrl+C 复制),双击进入编辑;
       在文字上拖动永远不触发排序,也不移动窗口
-    - 行内非文字空白(左缘握把、上下留白、圆点旁间隙等,OpenHand 光标)→
-      按住移动即拖拽排序/换组,拖动期间全局光标为握拳(ClosedHand)
+    - 左侧专用手柄(grip,OpenHand 张开手掌光标)→ 唯一可拖拽排序/换组的入口,
+      拖动期间全局光标为握拳(ClosedHand);行其它空白处统一 Arrow 光标,
+      按下既不拖任务也不移动窗口
     - 右键 → 复制/编辑/折叠/删除 菜单;编辑提交且变化 → text_changed(task_id, text)
     - 编辑后文本被清空 → delete_requested(task_id)
     """
@@ -346,20 +445,23 @@ class TaskItem(QWidget):
         self._show_separator = self._level == 0  # 由 _sync_tree 按组内末位可见行刷新
         self._hover_color = QColor(255, 255, 255, 6)
         self._guide_color = QColor(255, 255, 255, 26)
-        self._grip_color = QColor(142, 144, 153, 130)
         self._drag_color = QColor(94, 160, 255, 110)
         self._accent_color = QColor("#5ea0ff")
         self._text_color = QColor("#e9e9ef")
         self._font_family = "Segoe UI Variable"
         self._font_size = 13
         self.setMouseTracking(True)
-        self.setCursor(QCursor(Qt.OpenHandCursor))
+        self.setCursor(QCursor(Qt.ArrowCursor))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
 
         lay = QHBoxLayout(self)
         self._layout = lay
-        lay.setContentsMargins(12 + self._level * CHILD_INDENT, 7, 12, 7)
-        lay.setSpacing(10)
+        lay.setContentsMargins(ROW_LEFT_PAD + self._level * CHILD_INDENT, 7, 12, 7)
+        lay.setSpacing(ROW_SPACING)
+
+        # 专用拖拽手柄:独立占位列,只有它能抓手拖动排序
+        self.grip = GripButton(self)
+        lay.addWidget(self.grip)
 
         # 圆点:QPainter 手绘正圆
         self.dot = DotButton()
@@ -451,7 +553,7 @@ class TaskItem(QWidget):
         self._has_children = has_children
         self._collapsed = collapsed
         m = self._layout.contentsMargins()
-        left = 12 + level * CHILD_INDENT
+        left = ROW_LEFT_PAD + level * CHILD_INDENT
         if m.left() != left:
             self._layout.setContentsMargins(left, m.top(), m.right(), m.bottom())
         self._apply_label_weight()
@@ -526,15 +628,6 @@ class TaskItem(QWidget):
             p.setBrush(self._hover_color)
             # 顶边画在 y=0:正好贴在上一行分隔线像素下沿,中间不露出底缝
             p.drawRoundedRect(base_rect, 8, 8)
-        # 悬停时在行左缘画六点握把:提示这里(以及行内非文字空白)是抓手拖拽区
-        if self._hovered and not self._locked:
-            hx = self._highlight_rect().left()
-            cx_mid = self.height() / 2.0
-            p.setPen(Qt.NoPen)
-            p.setBrush(self._grip_color)
-            for dx in (2.5, 6.5):
-                for dy in (-4.0, 0.0, 4.0):
-                    p.drawEllipse(QPointF(hx + dx, cx_mid + dy), 0.95, 0.95)
         # 分隔线画在每组最后一个可见行底部;悬停/拖拽/编辑行不画,
         # 免得线穿过圆角高亮底框。
         if self._show_separator and not (active or self._editing or self._dragging):
@@ -581,10 +674,6 @@ class TaskItem(QWidget):
             theme.accent_color.blue(), 120,
         )
         self._text_color = theme.text_color
-        self._grip_color = QColor(
-            theme.icon_color.red(), theme.icon_color.green(),
-            theme.icon_color.blue(), 140,
-        )
         pal = self.label.palette()
         pal.setColor(
             QPalette.Highlight,
@@ -600,6 +689,7 @@ class TaskItem(QWidget):
         self.dot.set_theme(theme)
         self.chev.set_theme(theme)
         self.plus.set_theme(theme)
+        self.grip.set_theme(theme)
         self._apply_label_weight()
         self._schedule_fit_height()
         self.update()
@@ -690,14 +780,15 @@ class TaskItem(QWidget):
         self.update()
 
     def _side_space(self):
-        """圆点/折叠箭头/加号占用的横向空间;隐藏后布局不再为它们留位。
+        """手柄/圆点/折叠箭头/加号占用的横向空间;隐藏后布局不再为它们留位。
 
         用状态位而非 isVisible() 判断:窗口还没显示时子控件的 isVisible()
         一律为 False,会让行高算少、文本被裁。
         """
         if self._locked:
             return 0
-        space = self.dot.width() + self._layout.spacing()
+        space = self.grip.width() + self._layout.spacing()
+        space += self.dot.width() + self._layout.spacing()
         if self._has_children:
             space += self.chev.width() + self._layout.spacing()
         if self._level == 0:
@@ -815,43 +906,33 @@ class TaskItem(QWidget):
         if event.size().width() != event.oldSize().width():
             self._schedule_fit_height()
 
-    # ---- 行背景/握把拖拽(文字区不在此列,文字区只做选择/编辑)----
+    # ---- 拖拽(只从左侧 GripButton 发起;行背景只做中性承接,不排序也不拖窗口)----
     def mousePressEvent(self, event):
-        # 只处理落在 TaskItem 自身背景上的点击:label/edit/dot/plus/chev 各自覆盖的区域
-        # 由对应子控件先拿到事件,不会走到这里。
-        if event.button() == Qt.LeftButton and not self._locked:
-            self._press_global_pos = event.globalPosition().toPoint()
+        if event.button() == Qt.LeftButton:
+            # 消费掉行背景左键按下,避免冒泡到主窗口变成拖动整个窗口
             event.accept()
             return
         super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event):
-        if self._dragging and not (event.buttons() & Qt.LeftButton):
+    def _grip_press(self, global_pos):
+        if self._locked:
+            return
+        self._press_global_pos = QPoint(global_pos)
+
+    def _grip_move(self, global_pos, left_down):
+        if not left_down:
             # 左键已松开但没收到 release(如外部程序抢鼠标)的兜底
             self._finish_drag_gesture()
-            event.accept()
             return
-        if self._press_global_pos is not None and (event.buttons() & Qt.LeftButton):
-            global_pos = event.globalPosition().toPoint()
-            if not self._dragging:
-                if (
-                    global_pos - self._press_global_pos
-                ).manhattanLength() > QApplication.startDragDistance():
-                    self._activate_drag(global_pos)
-            if self._dragging:
-                self.drag_moved.emit(self.task.id, global_pos)
-            event.accept()
+        if self._press_global_pos is None and not self._dragging:
             return
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and (
-            self._press_global_pos is not None or self._dragging
-        ):
-            self._finish_drag_gesture()
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
+        if not self._dragging:
+            if (global_pos - self._press_global_pos).manhattanLength() > (
+                QApplication.startDragDistance()
+            ):
+                self._activate_drag(global_pos)
+        if self._dragging:
+            self.drag_moved.emit(self.task.id, global_pos)
 
     def event(self, event):
         if event.type() in (QEvent.UngrabMouse, QEvent.WindowDeactivate):
@@ -990,9 +1071,10 @@ class TaskItem(QWidget):
             self._cancel_drag_gesture()
         self._locked = locked
         self.dot.setVisible(not locked)
+        self.grip.setVisible(not locked)
         self.chev.setVisible(self._has_children and not locked)
         self._sync_plus()
-        self.setCursor(QCursor(Qt.ArrowCursor if locked else Qt.OpenHandCursor))
+        self.setCursor(QCursor(Qt.ArrowCursor))
         # 锁定态也保留 IBeam:文字仍然可以选中复制,只是双击不进入编辑
         self.label.setCursor(QCursor(Qt.IBeamCursor))
         if locked and self.stack.currentIndex() == self._EDIT_PAGE:
