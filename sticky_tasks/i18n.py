@@ -84,6 +84,7 @@ _TRANSLATIONS = {
         # ---- 任务项 ----
         "task.mark_done": "标记为完成",
         "task.edit": "编辑",
+        "task.copy": "复制",
         "task.delete": "删除",
         "task.add_subtask": "新建子项",
         "task.collapse": "折叠子项",
@@ -192,6 +193,7 @@ _TRANSLATIONS = {
         # ---- Task item ----
         "task.mark_done": "Mark as done",
         "task.edit": "Edit",
+        "task.copy": "Copy",
         "task.delete": "Delete",
         "task.add_subtask": "Add subtask",
         "task.collapse": "Collapse subtasks",

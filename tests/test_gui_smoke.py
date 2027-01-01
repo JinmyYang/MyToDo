@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt, QEvent, QPointF, QPoint
-from PySide6.QtGui import QMouseEvent, QFont, QEnterEvent
+from PySide6.QtGui import QMouseEvent, QKeyEvent, QFont, QEnterEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from sticky_tasks.main_window import MainWindow, build_qss
 from sticky_tasks.app_settings import AppSettings
@@ -370,7 +370,7 @@ def test_unbreakable_long_string_wraps_and_does_not_stretch_window(app):
         assert item2.label.height() > item2.label.fontMetrics().lineSpacing() + 1
 
 
-def test_long_press_drag_reorders_tasks_and_persists(app):
+def test_grip_drag_reorders_tasks_and_persists(app):
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         path = root / "tasks.json"
@@ -384,44 +384,52 @@ def test_long_press_drag_reorders_tasks_and_persists(app):
 
         item = w._active_items[first.id]
         target = w._active_items[third.id]
-        press_global = item.label.mapToGlobal(item.label.rect().center())
-        target_global = target.mapToGlobal(QPoint(target.width() // 2, target.height() + 8))
+        win_pos = QPoint(w.pos())
+        grip = QPoint(6, item.height() // 2)
+        assert item.childAt(grip) is None
+        press_global = item.mapToGlobal(grip)
         press = QMouseEvent(
             QEvent.MouseButtonPress,
-            QPointF(item.label.rect().center()),
+            QPointF(grip),
             QPointF(press_global),
             Qt.LeftButton,
             Qt.LeftButton,
             Qt.NoModifier,
         )
-        assert item.eventFilter(item.label, press) is True
+        QApplication.sendEvent(item, press)
         assert item._dragging is False
-        QTest.qWait(item.LONG_PRESS_MS + 30)
-        assert item._dragging is True
+        assert QApplication.overrideCursor() is None
 
+        drop_global = target.mapToGlobal(QPoint(target.width() // 2, target.height() + 8))
         move = QMouseEvent(
             QEvent.MouseMove,
-            QPointF(item.label.mapFromGlobal(target_global)),
-            QPointF(target_global),
+            QPointF(item.mapFromGlobal(drop_global)),
+            QPointF(drop_global),
             Qt.NoButton,
             Qt.LeftButton,
             Qt.NoModifier,
         )
-        assert item.eventFilter(item.label, move) is True
+        QApplication.sendEvent(item, move)
         app.processEvents()
+        assert item._dragging is True
+        assert QApplication.overrideCursor() is not None
+        assert QApplication.overrideCursor().shape() == Qt.ClosedHandCursor
+        assert w._drag_pos is None and w.pos() == win_pos
         assert [row.task.id for row in w._ordered_task_items()] == [second.id, third.id, first.id]
 
         release = QMouseEvent(
             QEvent.MouseButtonRelease,
-            QPointF(item.label.mapFromGlobal(target_global)),
-            QPointF(target_global),
+            QPointF(item.mapFromGlobal(drop_global)),
+            QPointF(drop_global),
             Qt.LeftButton,
             Qt.NoButton,
             Qt.NoModifier,
         )
-        assert item.eventFilter(item.label, release) is True
+        QApplication.sendEvent(item, release)
         app.processEvents()
         assert item._dragging is False
+        assert QApplication.overrideCursor() is None
+        assert item.label.cursor().shape() == Qt.IBeamCursor
         assert [task.id for task in TaskStore(path).active_tasks()] == [second.id, third.id, first.id]
 
 
@@ -1351,43 +1359,8 @@ def test_drag_into_group_changes_parent(app):
 
         dragged = w._active_items[other.id]
         target = w._active_items[child.id]
-        press_global = dragged.label.mapToGlobal(dragged.label.rect().center())
-        press = QMouseEvent(
-            QEvent.MouseButtonPress,
-            QPointF(dragged.label.rect().center()),
-            QPointF(press_global),
-            Qt.LeftButton,
-            Qt.LeftButton,
-            Qt.NoModifier,
-        )
-        assert dragged.eventFilter(dragged.label, press) is True
-        QTest.qWait(dragged.LONG_PRESS_MS + 30)
-        assert dragged._dragging is True
-
-        # 拖到子项行的上半部分 → 成为同一组的子项
         drop_global = target.mapToGlobal(QPoint(target.width() // 2, target.height() // 4))
-        move = QMouseEvent(
-            QEvent.MouseMove,
-            QPointF(dragged.label.mapFromGlobal(drop_global)),
-            QPointF(drop_global),
-            Qt.NoButton,
-            Qt.LeftButton,
-            Qt.NoModifier,
-        )
-        assert dragged.eventFilter(dragged.label, move) is True
-        app.processEvents()
-        assert dragged.level == 1
-
-        release = QMouseEvent(
-            QEvent.MouseButtonRelease,
-            QPointF(dragged.label.mapFromGlobal(drop_global)),
-            QPointF(drop_global),
-            Qt.LeftButton,
-            Qt.NoButton,
-            Qt.NoModifier,
-        )
-        assert dragged.eventFilter(dragged.label, release) is True
-        app.processEvents()
+        _grip_drag(app, dragged, drop_global)
 
         assert store.get(other.id).parent_id == parent.id
         assert [t.id for t in store.ordered_active()] == [parent.id, other.id, child.id]
@@ -1587,18 +1560,18 @@ def test_drag_persists_when_last_moves_do_not_change_order(app):
 
         dragged = w._active_items[row_c.id]
         target = w._active_items[row_b.id]
-        press_global = dragged.label.mapToGlobal(dragged.label.rect().center())
+        grip = QPoint(6, dragged.height() // 2)
+        press_global = dragged.mapToGlobal(grip)
         press = QMouseEvent(
             QEvent.MouseButtonPress,
-            QPointF(dragged.label.rect().center()),
+            QPointF(grip),
             QPointF(press_global),
             Qt.LeftButton,
             Qt.LeftButton,
             Qt.NoModifier,
         )
-        assert dragged.eventFilter(dragged.label, press) is True
-        QTest.qWait(dragged.LONG_PRESS_MS + 30)
-        assert dragged._dragging is True
+        QApplication.sendEvent(dragged, press)
+        assert dragged._dragging is False
 
         drop_global = target.mapToGlobal(QPoint(target.width() // 2, target.height() // 4))
         steps = 6
@@ -1609,37 +1582,38 @@ def test_drag_persists_when_last_moves_do_not_change_order(app):
             )
             move = QMouseEvent(
                 QEvent.MouseMove,
-                QPointF(dragged.label.mapFromGlobal(pos)),
+                QPointF(dragged.mapFromGlobal(pos)),
                 QPointF(pos),
                 Qt.NoButton,
                 Qt.LeftButton,
                 Qt.NoModifier,
             )
-            assert dragged.eventFilter(dragged.label, move) is True
+            QApplication.sendEvent(dragged, move)
             app.processEvents()
 
+        assert dragged._dragging is True
         # 到了目标位置后再晃两下(顺序不再变化),模拟松手前的停顿
         for _ in range(2):
             move = QMouseEvent(
                 QEvent.MouseMove,
-                QPointF(dragged.label.mapFromGlobal(drop_global)),
+                QPointF(dragged.mapFromGlobal(drop_global)),
                 QPointF(drop_global),
                 Qt.NoButton,
                 Qt.LeftButton,
                 Qt.NoModifier,
             )
-            dragged.eventFilter(dragged.label, move)
+            QApplication.sendEvent(dragged, move)
             app.processEvents()
 
         release = QMouseEvent(
             QEvent.MouseButtonRelease,
-            QPointF(dragged.label.mapFromGlobal(drop_global)),
+            QPointF(dragged.mapFromGlobal(drop_global)),
             QPointF(drop_global),
             Qt.LeftButton,
             Qt.NoButton,
             Qt.NoModifier,
         )
-        assert dragged.eventFilter(dragged.label, release) is True
+        QApplication.sendEvent(dragged, release)
         app.processEvents()
 
         assert [it.task.text for it in w._ordered_task_items()] == ["A", "C", "B", "D"]
@@ -2031,38 +2005,45 @@ def test_escape_cancels_edit_instead_of_saving_or_deleting(app, tmp_path):
     assert [t.id for t in store.active_tasks()] == [task.id]
 
 
-def _long_press_drag(app, item, drop_global):
-    lbl = item.label
-    press_global = lbl.mapToGlobal(lbl.rect().center())
+def _grip_drag(app, item, drop_global):
+    """从行左缘握把(非文字背景)按下并拖到目标位置后松开。"""
+    _grip_drag_from(app, item, QPoint(6, item.height() // 2), drop_global)
+
+
+def _grip_drag_from(app, item, press_local, drop_global):
+    """从指定的行内非文字背景点按下并拖到目标位置后松开。"""
+    assert item.childAt(press_local) is None, "按下点必须落在 TaskItem 背景上,不被子控件覆盖"
+    press_global = item.mapToGlobal(press_local)
     press = QMouseEvent(
         QEvent.MouseButtonPress,
-        QPointF(lbl.rect().center()),
+        QPointF(press_local),
         QPointF(press_global),
         Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
     )
-    assert item.eventFilter(lbl, press) is True
-    QTest.qWait(item.LONG_PRESS_MS + 30)
-    assert item._dragging is True
+    QApplication.sendEvent(item, press)
+    assert item._dragging is False
     move = QMouseEvent(
         QEvent.MouseMove,
-        QPointF(lbl.mapFromGlobal(drop_global)),
+        QPointF(item.mapFromGlobal(drop_global)),
         QPointF(drop_global),
         Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
     )
-    assert item.eventFilter(lbl, move) is True
+    QApplication.sendEvent(item, move)
     app.processEvents()
+    assert item._dragging is True
     release = QMouseEvent(
         QEvent.MouseButtonRelease,
-        QPointF(lbl.mapFromGlobal(drop_global)),
+        QPointF(item.mapFromGlobal(drop_global)),
         QPointF(drop_global),
         Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
     )
-    assert item.eventFilter(lbl, release) is True
+    QApplication.sendEvent(item, release)
     app.processEvents()
+    assert item._dragging is False
 
 
 def test_drag_only_child_small_jiggle_stays_in_group(app, tmp_path):
-    """唯一子项在原行内挪动几像素不应被拉出分组;拖过下一行中心才脱离。"""
+    """唯一子项在原行内挪动一小段不应被拉出分组;拖过下一行中心才脱离。"""
     store = TaskStore(tmp_path / "tasks.json")
     group = store.add("分组")
     child = store.add("独生子项", parent_id=group.id)
@@ -2072,16 +2053,19 @@ def test_drag_only_child_small_jiggle_stays_in_group(app, tmp_path):
     app.processEvents()
 
     it = w._active_items[child.id]
-    c = it.label.rect().center()
-    drop_near_self = it.label.mapToGlobal(QPoint(c.x(), c.y() + 5))
-    _long_press_drag(app, it, drop_near_self)
+    start_y = max(2, int(it.height() * 0.2))
+    drop_near_self = it.mapToGlobal(QPoint(6, int(it.height() * 0.8)))
+    # 保证起点与终点距离超过系统拖拽阈值,确实进入拖拽但落点仍在本行槽位内
+    press_local = QPoint(6, start_y)
+    assert (drop_near_self - it.mapToGlobal(press_local)).manhattanLength() > QApplication.startDragDistance()
+    _grip_drag_from(app, it, press_local, drop_near_self)
     assert store.get(child.id).parent_id == group.id
     assert w._active_items[child.id].level == 1
 
     # 明确拖过下一个顶层行 B 的中线 -> 变成顶层任务
     it_b = w._active_items[other.id]
     drop_below_b = it_b.label.mapToGlobal(QPoint(10, int(it_b.label.height() * 0.85)))
-    _long_press_drag(app, w._active_items[child.id], drop_below_b)
+    _grip_drag(app, w._active_items[child.id], drop_below_b)
     assert store.get(child.id).parent_id is None
 
 
@@ -2097,10 +2081,10 @@ def test_drag_child_can_be_appended_at_end_of_group(app, tmp_path):
     app.processEvents()
 
     it_child = w._active_items[first_child.id]
-    drop_after_child = it_child.label.mapToGlobal(
-        QPoint(10, it_child.label.height() - 2),
+    drop_after_child = it_child.mapToGlobal(
+        QPoint(6, it_child.height() - 2),
     )
-    _long_press_drag(app, w._active_items[incoming.id], drop_after_child)
+    _grip_drag(app, w._active_items[incoming.id], drop_after_child)
 
     assert store.get(incoming.id).parent_id == group.id
     assert [t.id for t in store.ordered_active()] == [
@@ -2417,4 +2401,278 @@ def test_separator_sits_at_last_visible_row_of_group(app, tmp_path):
     app.processEvents()
     assert items[parent.id]._show_separator is False
     assert items[c2.id]._show_separator is True
+
+
+def _label_drag(item, start_xy, end_xy):
+    """通过真实控件事件链在文字 label 上按下-拖动-松开(不移动系统鼠标)。"""
+    lbl = item.label
+    p0, p1 = QPoint(*start_xy), QPoint(*end_xy)
+    g0, g1 = lbl.mapToGlobal(p0), lbl.mapToGlobal(p1)
+    QApplication.sendEvent(lbl, QMouseEvent(
+        QEvent.MouseButtonPress, QPointF(p0), QPointF(g0),
+        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+    ))
+    QApplication.sendEvent(lbl, QMouseEvent(
+        QEvent.MouseMove, QPointF(p1), QPointF(g1),
+        Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
+    ))
+    QApplication.sendEvent(lbl, QMouseEvent(
+        QEvent.MouseButtonRelease, QPointF(p1), QPointF(g1),
+        Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+    ))
+    QApplication.processEvents()
+
+
+def test_label_drag_selects_text_without_edit_sort_or_window_move(app, tmp_path):
+    """I 型光标下拖动文字直接选中文字,不进入编辑、不排序、不动窗口。"""
+    from sticky_tasks.task_item import ZWSP
+
+    store = TaskStore(tmp_path / "tasks.json")
+    t1 = store.add("发顺丰把快递寄出去")
+    t2 = store.add("第二条任务")
+    store.add("第三条任务")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(360, 460)
+    w.show()
+    app.processEvents()
+
+    item = w._active_items[t1.id]
+    win_pos = QPoint(w.pos())
+    order_before = [t.id for t in store.ordered_active()]
+    assert item.label.cursor().shape() == Qt.IBeamCursor
+    assert item.cursor().shape() == Qt.OpenHandCursor
+
+    y_mid = item.label.height() // 2
+    _label_drag(item, (2, y_mid), (min(item.label.width() - 4, 110), y_mid))
+
+    assert item.label.hasSelectedText() is True
+    cleaned = item.label.selectedText().replace(ZWSP, "")
+    assert cleaned and cleaned in t1.text
+    assert item._editing is False
+    assert item._dragging is False
+    assert w._dragged_task_id is None
+    assert w._drag_pos is None
+    assert w.pos() == win_pos
+    assert [t.id for t in store.ordered_active()] == order_before
+    assert QApplication.overrideCursor() is None
+    assert item.label.cursor().shape() == Qt.IBeamCursor
+    assert t2.id in w._active_items
+
+
+def test_label_selection_exclusive_and_clean_copy_and_privacy(app, tmp_path):
+    """多行不会同时残留选中;Ctrl+C/右键复制去掉零宽空格;隐私模式只复制掩码。"""
+    from sticky_tasks.task_item import TEXT_MASK, ZWSP
+
+    store = TaskStore(tmp_path / "tasks.json")
+    t1 = store.add("第一条要复制的任务内容")
+    t2 = store.add("第二条要复制的任务内容")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(380, 460)
+    w.show()
+    app.processEvents()
+
+    i1, i2 = w._active_items[t1.id], w._active_items[t2.id]
+    _label_drag(i1, (2, i1.label.height() // 2), (80, i1.label.height() // 2))
+    assert i1.label.hasSelectedText() is True
+
+    _label_drag(i2, (2, i2.label.height() // 2), (90, i2.label.height() // 2))
+    assert i2.label.hasSelectedText() is True
+    assert i1.label.hasSelectedText() is False, "切到另一行选中时上一行选中应被清掉"
+
+    expected_sel = i2.label.selectedText().replace(ZWSP, "")
+    QApplication.sendEvent(i2.label, QKeyEvent(
+        QEvent.KeyPress, Qt.Key_C, Qt.ControlModifier, "c",
+    ))
+    clip = QApplication.clipboard().text()
+    assert clip == expected_sel
+    assert ZWSP not in clip
+
+    # 没有选中文字时复制整行原文(不含零宽空格)
+    i2.label.setSelection(0, 0)
+    assert i2.copy_text() is True
+    assert QApplication.clipboard().text() == t2.text
+
+    # 隐私模式下绝不把明文复制到剪贴板
+    w.set_text_hidden(True)
+    app.processEvents()
+    assert i2.copy_text() is True
+    assert QApplication.clipboard().text() == TEXT_MASK
+
+
+def test_double_click_enters_edit_but_locked_only_selects(app, tmp_path):
+    """双击文字进入编辑;锁定态文字可选中复制但不能编辑、不能拖任务。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    t1 = store.add("双击编辑测试任务")
+    store.add("另一条任务")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(360, 460)
+    w.show()
+    app.processEvents()
+
+    item = w._active_items[t1.id]
+    lbl = item.label
+    p = lbl.rect().center()
+    g = lbl.mapToGlobal(p)
+    QApplication.sendEvent(lbl, QMouseEvent(
+        QEvent.MouseButtonDblClick, QPointF(p), QPointF(g),
+        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+    ))
+    app.processEvents()
+    assert item._editing is True
+    item._exit_edit()
+    app.processEvents()
+
+    w.set_locked(True)
+    app.processEvents()
+    assert item.label.cursor().shape() == Qt.IBeamCursor
+    assert item.cursor().shape() == Qt.ArrowCursor
+
+    _label_drag(item, (2, item.label.height() // 2), (70, item.label.height() // 2))
+    assert item.label.hasSelectedText() is True
+    assert item._editing is False
+
+    p = item.label.rect().center()
+    g = item.label.mapToGlobal(p)
+    QApplication.sendEvent(item.label, QMouseEvent(
+        QEvent.MouseButtonDblClick, QPointF(p), QPointF(g),
+        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+    ))
+    assert item._editing is False
+
+    # 锁定态行背景也不触发任务拖拽
+    bg = QPoint(6, item.height() // 2)
+    gb = item.mapToGlobal(bg)
+    QApplication.sendEvent(item, QMouseEvent(
+        QEvent.MouseButtonPress, QPointF(bg), QPointF(gb),
+        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+    ))
+    QApplication.sendEvent(item, QMouseEvent(
+        QEvent.MouseMove, QPointF(bg.x(), bg.y() + 30), QPointF(gb.x(), gb.y() + 30),
+        Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
+    ))
+    assert item._dragging is False
+    QApplication.sendEvent(item, QMouseEvent(
+        QEvent.MouseButtonRelease, QPointF(bg.x(), bg.y() + 30), QPointF(gb.x(), gb.y() + 30),
+        Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+    ))
+
+    w.set_locked(False)
+    app.processEvents()
+    assert item.cursor().shape() == Qt.OpenHandCursor
+
+
+def test_row_gap_and_padding_grab_tasks_never_window(app, tmp_path):
+    """任务行之间的上下留白/握把/圆点旁间隙:抓手光标、拖任务排序、绝不拖动窗口。"""
+    path = tmp_path / "tasks.json"
+    store = TaskStore(path)
+    t1 = store.add("甲任务")
+    store.add("乙任务")
+    store.add("丙任务")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.move(200, 150)
+    w.resize(340, 460)
+    w.show()
+    app.processEvents()
+
+    item = w._active_items[t1.id]
+    h = item.height()
+    candidates = [
+        QPoint(6, h // 2),                              # 左缘握把条
+        QPoint(item.width() // 2, 2),                   # 行上留白
+        QPoint(item.width() // 2, h - 2),               # 两任务之间的下留白
+        QPoint(item.dot.geometry().right() + 4, h // 2),  # 圆点与文字之间的间隙
+    ]
+    for pt in candidates:
+        assert item.rect().contains(pt)
+        assert item.childAt(pt) is None, f"{pt} 应落在 TaskItem 背景而非子控件上"
+
+    for pt in candidates:
+        assert item.cursor().shape() == Qt.OpenHandCursor
+        win_pos = QPoint(w.pos())
+        g0 = item.mapToGlobal(pt)
+        g1 = QPoint(g0.x(), g0.y() + 24)
+        QApplication.sendEvent(item, QMouseEvent(
+            QEvent.MouseButtonPress, QPointF(pt), QPointF(g0),
+            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+        ))
+        assert item._dragging is False
+        assert w._drag_pos is None
+        QApplication.sendEvent(item, QMouseEvent(
+            QEvent.MouseMove, QPointF(item.mapFromGlobal(g1)), QPointF(g1),
+            Qt.NoButton, Qt.LeftButton, Qt.NoModifier,
+        ))
+        app.processEvents()
+        assert item._dragging is True, f"在 {pt} 按下移动应拖动任务"
+        assert QApplication.overrideCursor().shape() == Qt.ClosedHandCursor
+        assert w._drag_pos is None and w.pos() == win_pos, f"在 {pt} 拖动不得移动窗口"
+        QApplication.sendEvent(item, QMouseEvent(
+            QEvent.MouseButtonRelease, QPointF(item.mapFromGlobal(g1)), QPointF(g1),
+            Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+        ))
+        app.processEvents()
+        assert item._dragging is False
+        assert QApplication.overrideCursor() is None
+        assert w.pos() == win_pos
+
+    # 每次落盘后 store、磁盘和界面行序三者一致
+    assert [t.id for t in store.active_tasks()] == [it.task.id for it in w._ordered_task_items()]
+    assert [t.id for t in TaskStore(path).active_tasks()] == [
+        it.task.id for it in w._ordered_task_items()
+    ]
+
+    # 单击行背景(不移动)不触发排序、不改窗口位置、不留选中态
+    order_now = [t.id for t in store.active_tasks()]
+    win_pos = QPoint(w.pos())
+    pt = QPoint(6, item.height() // 2)
+    g = item.mapToGlobal(pt)
+    QApplication.sendEvent(item, QMouseEvent(
+        QEvent.MouseButtonPress, QPointF(pt), QPointF(g),
+        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+    ))
+    QApplication.sendEvent(item, QMouseEvent(
+        QEvent.MouseButtonRelease, QPointF(pt), QPointF(g),
+        Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+    ))
+    app.processEvents()
+    assert item._dragging is False and item._press_global_pos is None
+    assert [t.id for t in store.active_tasks()] == order_now
+    assert w.pos() == win_pos
+
+
+def test_window_drag_resize_state_never_sticks(app, tmp_path):
+    """窗口移动/边缘缩放:正常路径与抓取丢失、窗口失活路径都能复位光标和状态。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    store.add("一条任务")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.move(100, 100)
+    w.resize(320, 440)
+    w.show()
+    app.processEvents()
+
+    try:
+        # 边缘缩放按下:事件过滤器处理,随后抓取丢失(UngrabMouse)也必须清理
+        x, y = w.width() // 2, w.height() - 1
+        press = QMouseEvent(
+            QEvent.MouseButtonPress, QPointF(x, y), QPointF(w.mapToGlobal(QPoint(x, y))),
+            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+        )
+        assert w.eventFilter(w.footer_btn, press) is True
+        assert w._resize_dir == "bottom"
+        assert QApplication.overrideCursor() is not None
+        w.event(QEvent(QEvent.UngrabMouse))
+        assert w._resize_dir is None and w._drag_pos is None
+        assert QApplication.overrideCursor() is None
+
+        # 窗口拖动(非边缘空白按下):窗口失活(WindowDeactivate)时复位并释放鼠标抓取
+        w.mousePressEvent(QMouseEvent(
+            QEvent.MouseButtonPress, QPointF(160, 200), QPointF(260, 300),
+            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+        ))
+        assert w._drag_pos is not None
+        w.event(QEvent(QEvent.WindowDeactivate))
+        assert w._drag_pos is None
+        assert QWidget.mouseGrabber() is not w
+        assert QApplication.overrideCursor() is None
+    finally:
+        w._reset_window_interaction()
 

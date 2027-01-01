@@ -102,6 +102,8 @@ QLabel#taskText {{
     font-size: {t.font_size}px;
     font-family: "{t.font_family}";
     padding: 0px;
+    selection-background-color: rgba({acc.red()}, {acc.green()}, {acc.blue()}, 115);
+    selection-color: {txt.name()};
 }}
 QPlainTextEdit#taskEdit {{
     background: transparent;
@@ -778,6 +780,8 @@ class MainWindow(QWidget):
                     QIcon(self._gear_pixmap(color=self.theme.icon_color)))
                 return False
         if et == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            if self._resize_dir is not None or self._drag_pos is not None:
+                return True
             pos = self.mapFromGlobal(event.globalPosition().toPoint())
             direction = self._edge(pos)
             if direction is not None:
@@ -786,24 +790,22 @@ class MainWindow(QWidget):
                 corners = ("topleft", "topright", "bottomleft", "bottomright")
                 if isinstance(obj, QAbstractButton) and direction in corners:
                     return False
-                self._resize_dir = direction
-                self._resize_start_geo = self.frameGeometry()
-                self._resize_origin = event.globalPosition().toPoint()
+                self._begin_edge_resize(direction, event.globalPosition().toPoint())
                 return True  # 消费,防止子控件把它当普通点击
         elif et == QEvent.MouseMove:
-            if self._resize_dir is not None and (event.buttons() & Qt.LeftButton):
-                self._do_resize(event.globalPosition().toPoint())
+            if self._resize_dir is not None:
+                if event.buttons() & Qt.LeftButton:
+                    self._do_resize(event.globalPosition().toPoint())
+                else:
+                    self._reset_window_interaction()
                 return True
-            if not event.buttons():
+            if not event.buttons() and self._drag_pos is None and self._dragged_task_id is None:
                 pos = self.mapFromGlobal(event.globalPosition().toPoint())
                 direction = self._edge(pos)
                 self._apply_edge_cursor(direction)
         elif et == QEvent.MouseButtonRelease:
             if self._resize_dir is not None:
-                self._resize_dir = None
-                self._resize_start_geo = None
-                self._resize_origin = None
-                self._apply_edge_cursor(None)
+                self._reset_window_interaction()
                 return True
         return super().eventFilter(obj, event)
 
@@ -916,6 +918,7 @@ class MainWindow(QWidget):
         item.delete_requested.connect(self.on_delete)
         item.collapse_toggled.connect(self.on_toggle_collapse)
         item.subtask_requested.connect(self.on_add_subtask)
+        item.text_selected.connect(self._on_item_text_selected)
         item.drag_started.connect(self._on_task_drag_started)
         item.drag_moved.connect(self._on_task_drag_moved)
         item.drag_finished.connect(self._on_task_drag_finished)
@@ -932,6 +935,12 @@ class MainWindow(QWidget):
             item.start_edit()
         self._update_empty_hint()
         return item
+
+    def _on_item_text_selected(self, task_id):
+        """同一时刻只保留一行的文字选中,避免多行同时高亮、Ctrl+C 不知复制哪一行。"""
+        for tid, item in self._active_items.items():
+            if tid != task_id and item.label.hasSelectedText():
+                item.label.setSelection(0, 0)
 
     def _sync_tree(self):
         """按数据层顺序刷新行顺序、缩进、折叠箭头与可见性。
@@ -1103,6 +1112,10 @@ class MainWindow(QWidget):
     def _on_task_drag_started(self, task_id, global_pos):
         if self._locked or task_id not in self._active_items:
             return
+        # 任务拖拽与窗口移动/缩放互斥:清掉可能残留的窗口状态与边缘缩放光标
+        self._drag_pos = None
+        self._resize_dir = None
+        self._apply_edge_cursor(None)
         self._dragged_task_id = task_id
         self._task_drag_global_pos = global_pos
         self._task_drag_order_changed = False
@@ -1737,6 +1750,8 @@ class MainWindow(QWidget):
         return Qt.ArrowCursor
 
     def _do_resize(self, global_pos):
+        if self._resize_start_geo is None or self._resize_origin is None:
+            return
         # 用户手动改过窗口,之前为展开面板自动让出的位移就失效了
         self._panel_lift = 0
         g = self._resize_start_geo
@@ -1819,8 +1834,12 @@ class MainWindow(QWidget):
         self._snapshot_geometry()
         self._settings_dirty = True
         self._flush_settings_save()
-        # 不复位会把 resize 光标留在应用级,窗口隐藏后整个桌面光标都不对
-        self._apply_edge_cursor(None)
+        # 不复位会把 resize 光标留在应用级,窗口隐藏后整个桌面光标都不对;
+        # 同时收起可能进行到一半的任务拖拽,释放它的握拳 override 光标
+        self._reset_window_interaction()
+        for item in list(self._active_items.values()):
+            if item._press_global_pos is not None or item._dragging:
+                item._finish_drag_gesture()
         if hiding:
             event.ignore()
             self.hide()
@@ -1829,41 +1848,84 @@ class MainWindow(QWidget):
         super().closeEvent(event)
         QApplication.quit()  # main.py 关了 quitOnLastWindowClosed
 
-    # ---- 拖动窗口(点空白区域拖动) + 边缘 resize----
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            direction = self._edge(event.position())
-            if direction is not None:
-                self._resize_dir = direction
-                self._resize_start_geo = self.frameGeometry()
-                self._resize_origin = event.globalPosition().toPoint()
-                event.accept()
-                return
-            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
+    # ---- 拖动窗口(点标题栏/列表底部空白等非任务区拖动) + 边缘 resize----
+    def _begin_edge_resize(self, direction, global_pos):
+        self._resize_dir = direction
+        self._resize_start_geo = self.frameGeometry()
+        self._resize_origin = global_pos
+        self._apply_edge_cursor(direction)
+        # 显式把后续鼠标事件抓给主窗口:即使拖出窗口或在透明外圈松开,
+        # release 也保证送达,不会残留 _resize_dir 或缩放光标。
+        self.grabMouse()
 
-    def mouseMoveEvent(self, event):
-        if self._resize_dir is not None and (event.buttons() & Qt.LeftButton):
-            self._do_resize(event.globalPosition().toPoint())
-            event.accept()
-            return
-        if self._drag_pos is not None and (event.buttons() & Qt.LeftButton):
-            # 用户自己拖过窗口后,之前为展开面板自动上移的量就失效了
-            self._panel_lift = 0
-            self.move(event.globalPosition().toPoint() - self._drag_pos)
-            event.accept()
-            return
-        # 无按键:按是否在边缘更新光标
-        if not event.buttons():
-            direction = self._edge(event.position())
-            self._apply_edge_cursor(direction)
-
-    def mouseReleaseEvent(self, event):
+    def _reset_window_interaction(self):
+        had_grab = QWidget.mouseGrabber() is self
         self._drag_pos = None
         self._resize_dir = None
         self._resize_start_geo = None
         self._resize_origin = None
+        if had_grab:
+            self.releaseMouse()
         self._apply_edge_cursor(None)
+
+    def event(self, event):
+        et = event.type()
+        if et == QEvent.UngrabMouse and (
+            self._resize_dir is not None or self._drag_pos is not None
+        ):
+            # 抓取被外部夺走(弹出菜单、其它应用抢鼠标等):直接收尾,不残留状态
+            self._drag_pos = None
+            self._resize_dir = None
+            self._resize_start_geo = None
+            self._resize_origin = None
+            self._apply_edge_cursor(None)
+        elif et == QEvent.WindowDeactivate and (
+            self._resize_dir is not None or self._drag_pos is not None
+        ):
+            self._reset_window_interaction()
+        return super().event(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            direction = self._edge(event.position())
+            global_pos = event.globalPosition().toPoint()
+            if direction is not None:
+                self._begin_edge_resize(direction, global_pos)
+                event.accept()
+                return
+            if self._dragged_task_id is None and self._resize_dir is None:
+                self._drag_pos = global_pos - self.frameGeometry().topLeft()
+                self.grabMouse()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._resize_dir is not None:
+            if event.buttons() & Qt.LeftButton:
+                self._do_resize(event.globalPosition().toPoint())
+            else:
+                self._reset_window_interaction()
+            event.accept()
+            return
+        if self._drag_pos is not None:
+            if event.buttons() & Qt.LeftButton:
+                # 用户自己拖过窗口后,之前为展开面板自动上移的量就失效了
+                self._panel_lift = 0
+                self.move(event.globalPosition().toPoint() - self._drag_pos)
+            else:
+                self._reset_window_interaction()
+            event.accept()
+            return
+        # 无按键:按是否在边缘更新光标
+        if not event.buttons() and self._dragged_task_id is None:
+            direction = self._edge(event.position())
+            self._apply_edge_cursor(direction)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._reset_window_interaction()
+        super().mouseReleaseEvent(event)
 
     # ---- 锁定态:鼠标移出窗口隐藏锁头,移入再显示 ----
     def enterEvent(self, event):
