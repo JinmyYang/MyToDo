@@ -637,3 +637,87 @@ def test_save_failure_reports_via_callback_without_raising(tmp_path, monkeypatch
     store.save()
     assert store.save_error is None
     assert events[-1] is None
+
+
+def test_delete_active_parent_keeps_previously_completed_child_untouched(tmp_path):
+    """删除活跃父项时,更早单独完成的子项留在已完成栏,恢复父项也不会把它复活成待办。"""
+    path = tmp_path / "tasks.json"
+    store = TaskStore(path)
+    parent, first, second = _group(store)
+    store.complete(first.id)  # first 比父项更早单独完成
+    old_completed_at = first.completed_at
+
+    store.delete(parent.id)
+
+    assert first.deleted is False and first.deleted_at is None
+    assert first.completed is True and first.completed_at == old_completed_at
+    assert store.get(first.id) in store.completed_tasks()
+    assert {t.id for t in store.history_tasks() if t.deleted} == {parent.id, second.id}
+
+    store.restore(parent.id)
+
+    assert {t.id for t in store.active_tasks()} == {parent.id, second.id}
+    assert first.completed is True and first.deleted is False
+
+
+def test_permanent_delete_cascade_false_only_removes_selected(tmp_path):
+    """cascade=False 只永久删指定 id,不动未选中的子项(历史窗口按勾选删除用)。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    parent = store.add("父")
+    child = store.add("子", parent_id=parent.id)
+    store.delete(child.id)
+    store.delete(parent.id)
+
+    removed = store.permanent_delete([parent.id], cascade=False)
+
+    assert [t.id for t in removed] == [parent.id]
+    assert store.get(parent.id) is None
+    assert store.get(child.id) is not None and child.deleted is True
+
+
+def test_load_skips_bad_timestamp_and_bool_field_types(tmp_path):
+    """时间戳为数字/列表、布尔位为字符串的记录整条跳过,不污染 completed/history 排序。"""
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps([
+        {"id": "good-done", "text": "好完成", "completed": True,
+         "completed_at": "2026-01-02T10:00:00"},
+        {"id": "good-del", "text": "好删除", "deleted": True,
+         "deleted_at": "2026-01-02T11:00:00"},
+        {"id": "bad-ca", "text": "坏created", "completed": True, "created_at": 123},
+        {"id": "bad-com", "text": "坏completed_at", "completed": True, "completed_at": 456},
+        {"id": "bad-del-at", "text": "坏deleted_at", "deleted": True, "deleted_at": ["x"]},
+        {"id": "bad-completed-bool", "text": "假布尔", "completed": "false"},
+        {"id": "bad-deleted-bool", "text": "假删除布尔", "deleted": 1},
+        {"id": "bad-collapsed", "text": "坏折叠", "collapsed": "true"},
+        {"id": "good-top", "text": "活跃"},
+    ], ensure_ascii=False), encoding="utf-8")
+
+    store = TaskStore(path)
+
+    assert {t.id for t in store.tasks} == {"good-done", "good-del", "good-top"}
+    assert [t.id for t in store.completed_tasks()] == ["good-done"]
+    assert {t.id for t in store.history_tasks()} == {"good-done", "good-del"}
+
+
+def test_normalize_breaks_mutual_and_three_node_parent_cycles(tmp_path):
+    """A↔B 互指、A→B→C→A 三节点环在加载时拆成合法两层树,不留无父的伪子项或隐藏行。"""
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps([
+        {"id": "A", "text": "A", "parent_id": "B"},
+        {"id": "B", "text": "B", "parent_id": "A"},
+        {"id": "C", "text": "C", "parent_id": "D"},
+        {"id": "D", "text": "D", "parent_id": "E"},
+        {"id": "E", "text": "E", "parent_id": "C"},
+    ], ensure_ascii=False), encoding="utf-8")
+
+    store = TaskStore(path)
+
+    assert {t.id for t in store.ordered_active()} == {"A", "B", "C", "D", "E"}
+    assert len(store.ordered_active()) == 5
+    for task in store.tasks:
+        assert task.parent_id != task.id
+        # 父链最多走一步就必须到顶层:不存在环,也不存在第三层
+        if task.parent_id:
+            parent = store.get(task.parent_id)
+            assert parent is not None and parent.id != task.id
+            assert parent.parent_id is None

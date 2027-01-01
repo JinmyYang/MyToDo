@@ -1061,9 +1061,12 @@ class SettingsWindow(QWidget):
             app.quit()
 
     def _abort_download(self, state):
-        """中止下载并清理临时目录,不触发安装也不弹失败提示。"""
-        if self._download_state is state:
-            self._download_state = None
+        """中止下载并清理临时目录,不触发安装也不弹失败提示(幂等)。"""
+        if self._download_state is not state:
+            # 已正常收尾(_finish_download 已销毁进度框)或已中止过:
+            # 迟到的 2.5s 兜底定时器直接忽略,不能再碰已删除的 dlg
+            return
+        self._download_state = None
         state["cancelled"] = True
         worker = state["worker"]
         worker.request_cancel()

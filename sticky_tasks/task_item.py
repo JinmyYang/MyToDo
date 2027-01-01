@@ -722,9 +722,21 @@ class TaskItem(QWidget):
         self._apply_label_weight()  # 父项编辑时保持同样的加粗观感
         return edit
 
+    def _can_edit(self):
+        """能否进入编辑:未锁定;隐私模式下只允许输入尚未写过内容的新任务。
+
+        已有任务在掩码态打开编辑框会直接露出明文(双击掩码/右键编辑),必须拦住;
+        新建的空白任务没有旧内容可泄露,仍允许边输边看编辑框(提交后 label 变掩码)。
+        """
+        if self._locked:
+            return False
+        if self._text_hidden and self.task.text.strip():
+            return False
+        return True
+
     def start_edit(self):
         """进入编辑态(右键菜单/新建任务/测试均调用)。"""
-        if self._locked:
+        if not self._can_edit():
             return
         if self._dragging:
             self._finish_drag_gesture()
@@ -967,7 +979,7 @@ class TaskItem(QWidget):
         if obj is self.label:
             et = event.type()
             if et == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
-                if not self._locked:
+                if self._can_edit():
                     self.start_edit()
                     return True
                 return False
@@ -1043,7 +1055,7 @@ class TaskItem(QWidget):
             event.ignore()
             return
         menu = QMenu(self)
-        act_edit = menu.addAction(t("task.edit"))
+        act_edit = menu.addAction(t("task.edit")) if self._can_edit() else None
         act_copy = menu.addAction(t("task.copy"))
         act_collapse = None
         if self._has_children:
@@ -1053,7 +1065,7 @@ class TaskItem(QWidget):
         menu.addSeparator()
         act_del = menu.addAction(t("task.delete"))
         chosen = menu.exec(event.globalPos())
-        if chosen is act_edit:
+        if act_edit is not None and chosen is act_edit:
             self.start_edit()
         elif chosen is act_copy:
             self.copy_text()

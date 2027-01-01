@@ -64,6 +64,13 @@ class Task:
             raise ValueError("任务 text 必须是字符串")
         if parent_id is not None and not isinstance(parent_id, str):
             raise ValueError("任务 parent_id 必须是字符串或 null")
+        for key in ("created_at", "completed_at", "deleted_at"):
+            value = d.get(key)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"任务 {key} 必须是字符串或 null")
+        for key in ("completed", "deleted", "collapsed"):
+            if key in d and type(d[key]) is not bool:
+                raise ValueError(f"任务 {key} 必须是布尔值")
         return cls(
             id=task_id,
             text=text,
@@ -276,7 +283,11 @@ class TaskStore:
         by_id = {task.id: task for task in self.tasks}
         for task in self.tasks:
             parent = by_id.get(task.parent_id) if task.parent_id else None
-            if parent is None or parent is task:
+            if (
+                parent is None
+                or parent is task
+                or self._has_parent_cycle(by_id, task)
+            ):
                 task.parent_id = None
                 continue
             if self._depth(task) > MAX_DEPTH:
@@ -284,6 +295,18 @@ class TaskStore:
                 continue
             if self._is_active(task) and not self._is_active(parent):
                 task.parent_id = None
+
+    @staticmethod
+    def _has_parent_cycle(by_id, task):
+        """沿 parent_id 向上走,若绕回自己就存在环(含 A↔B 互指,不只自环)。"""
+        seen = {task.id}
+        cur = by_id.get(task.parent_id) if task.parent_id else None
+        while cur is not None:
+            if cur.id in seen:
+                return True
+            seen.add(cur.id)
+            cur = by_id.get(cur.parent_id) if cur.parent_id else None
+        return False
 
     def _promote_if_orphaned(self, task):
         """父项不存在或不在活跃列表时,把任务提升为顶层。"""
@@ -427,12 +450,19 @@ class TaskStore:
         return batch
 
     def delete(self, task_id):
-        """把任务连同其子项移入历史记录，不立即永久删除。"""
+        """把任务连同其活跃子项移入历史记录，不立即永久删除。
+
+        删除活跃父项时，更早单独完成的子项保持原状留在已完成栏:不能给它们盖上
+        本次的 deleted_at,否则历史里它们被误标成"已删除",恢复父项时还会复活成待办。
+        """
         task = self.get(task_id)
         if task is not None:
             stamp = datetime.now().isoformat()
+            active_parent = self._is_active(task)
             for item in [task] + self.descendants(task_id):
                 if item.deleted:
+                    continue
+                if active_parent and not self._is_active(item):
                     continue
                 item.deleted = True
                 item.deleted_at = stamp
@@ -464,10 +494,12 @@ class TaskStore:
             self.save()
         return restored
 
-    def permanent_delete(self, task_ids):
+    def permanent_delete(self, task_ids, cascade=True):
+        """永久删除指定任务;默认连带下级(cascade=False 时只删给定的 id)。"""
         ids = set(task_ids)
-        for task_id in list(ids):
-            ids.update(child.id for child in self.descendants(task_id))
+        if cascade:
+            for task_id in list(ids):
+                ids.update(child.id for child in self.descendants(task_id))
         removed = [task for task in self.tasks if task.id in ids]
         if removed:
             self.tasks = [task for task in self.tasks if task.id not in ids]

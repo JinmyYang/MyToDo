@@ -1885,8 +1885,8 @@ def test_startup_cleanup_keeps_completed_child_of_empty_parent(app):
         w.close()
 
 
-def test_deleting_empty_parent_keeps_child_in_history(app):
-    """手动删掉空名字父项时,子项进历史,不能被永久抹掉。"""
+def test_deleting_empty_parent_keeps_completed_child_intact(app):
+    """手动删掉空名字父项时,已完成子项不能被永久抹掉,也不该被误改成已删除。"""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         store = TaskStore(root / "tasks.json")
@@ -1902,9 +1902,11 @@ def test_deleting_empty_parent_keeps_child_in_history(app):
         w.on_delete(parent.id)
         app.processEvents()
 
-        assert store.get(child.id) is not None
-        assert store.get(child.id).deleted is True
-        assert store.get(parent.id).deleted is True
+        assert store.get(child.id) is child
+        assert child.deleted is False
+        assert child.completed is True
+        assert child in store.completed_tasks()
+        assert parent.deleted is True
         w.close()
 
 
@@ -2667,3 +2669,252 @@ def test_window_drag_resize_state_never_sticks(app, tmp_path):
     finally:
         w._reset_window_interaction()
 
+
+
+# ---- 回归:本轮排查修复的 7 个 bug ----
+
+def test_cancel_download_late_abort_timer_is_noop(app, tmp_path, monkeypatch):
+    """取消下载后进度框已被销毁,迟到的 2.5s 兜底定时器不能再碰它抛 RuntimeError。"""
+    import time
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtWidgets import QPushButton
+    from sticky_tasks import settings_dialog as sd
+    from sticky_tasks import updater
+
+    timers = []
+    fake_timer_cls = type(
+        "FakeTimerCls", (), {"singleShot": staticmethod(lambda ms, cb: timers.append((ms, cb)))},
+    )
+    monkeypatch.setattr(sd, "QTimer", fake_timer_cls)
+    monkeypatch.setattr(updater, "make_update_dir", lambda: tmp_path / "dl")
+
+    def fake_download(url, dest, progress_cb=None, cancel_check=None):
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if cancel_check and cancel_check():
+                raise updater.UpdateCancelled("cancelled")
+            time.sleep(0.01)
+        raise updater.UpdateError("timeout")
+
+    monkeypatch.setattr(updater, "download_asset", fake_download)
+
+    win = sd.SettingsWindow(AppSettings())
+    win.show()
+    app.processEvents()
+    try:
+        win._run_update({"version": "9.9.9", "asset_url": "https://example.invalid/a.exe"})
+        state = win._download_state
+        assert state is not None
+        buttons = state["dlg"].findChildren(QPushButton)
+        assert len(buttons) == 1
+        buttons[0].click()  # 真实点击进度框「取消」按钮,走 canceled -> _on_cancel
+
+        deadline = time.time() + 3
+        while time.time() < deadline and win._download_state is not None:
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            app.processEvents()
+            time.sleep(0.01)
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+
+        assert win._download_state is None, "取消后下载应及时正常收尾"
+        assert not shiboken6.isValid(state["dlg"]), "进度框此时应已被销毁"
+
+        # 手动触发当时排程的 2.5s 兜底回调:旧代码这里必抛 RuntimeError
+        for ms, cb in timers:
+            if ms == 2500:
+                cb()
+        assert win._download_state is None
+    finally:
+        win.wait_for_background_tasks()
+        win.close()
+
+
+def test_privacy_mode_blocks_editing_existing_task_via_all_entries(app, tmp_path, monkeypatch):
+    """隐私模式下双击掩码/直接 start_edit/右键菜单都不能打开已有任务的明文编辑框;新建空任务仍可输入。"""
+    from PySide6.QtGui import QContextMenuEvent
+    from sticky_tasks import task_item as ti
+    from sticky_tasks.task_item import TEXT_MASK
+
+    menus = []
+
+    class FakeMenu:
+        def __init__(self, parent=None):
+            self.handles = []
+
+        def addAction(self, text, slot=None):
+            handle = object()
+            self.handles.append((text, handle))
+            return handle
+
+        def addSeparator(self):
+            pass
+
+        def exec(self, *args):
+            menus.append([text for text, _ in self.handles])
+            # 模拟用户点了菜单第一项(若有「编辑」它就是第一项)
+            return self.handles[0][1] if self.handles else None
+
+    store = TaskStore(tmp_path / "tasks.json")
+    secret = store.add("绝密：给老板准备惊喜派对")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    w.set_text_hidden(True)
+    app.processEvents()
+
+    try:
+        item = w._active_items[secret.id]
+        assert item.label.text() == TEXT_MASK
+
+        # 1) 双击掩码
+        p = item.label.rect().center()
+        g = item.label.mapToGlobal(p)
+        QApplication.sendEvent(item.label, QMouseEvent(
+            QEvent.MouseButtonDblClick, QPointF(p), QPointF(g),
+            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+        ))
+        app.processEvents()
+        assert item._editing is False and item.stack.currentIndex() == item._LABEL_PAGE
+
+        # 2) 直接调 start_edit
+        item.start_edit()
+        assert item._editing is False
+
+        # 3) 右键菜单:不提供「编辑」项(即使有第一项触发也不会进编辑)
+        monkeypatch.setattr(ti, "QMenu", FakeMenu)
+        ev = QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, QPoint(5, 5), item.mapToGlobal(QPoint(20, 20)),
+        )
+        item.contextMenuEvent(ev)
+        from sticky_tasks.i18n import t
+        assert menus and t("task.edit") not in menus[-1]
+        assert item._editing is False
+
+        # 4) 既有测试约定:隐私模式下新建空任务仍允许输入文本,提交后变掩码
+        w.add_task()
+        app.processEvents()
+        new_items = [it for tid, it in w._active_items.items() if tid != secret.id]
+        assert len(new_items) == 1
+        assert new_items[0]._editing is True
+        new_items[0].edit.setPlainText("新机密")
+        new_items[0]._on_editing_finished()
+        assert new_items[0].label.text() == TEXT_MASK
+        assert new_items[0].task.text == "新机密"
+
+        # 5) 关掉隐私模式后原任务恢复可编辑
+        w.set_text_hidden(False)
+        item.start_edit()
+        assert item._editing is True
+        assert item.edit.toPlainText() == "绝密：给老板准备惊喜派对"
+    finally:
+        w.close()
+
+
+def test_history_permanent_delete_only_deletes_checked_rows(app, tmp_path, monkeypatch):
+    """历史窗口只勾选父项删除时,确认条数与实际删除一致,不连带抹掉未勾选的子项行。"""
+    from PySide6.QtWidgets import QMessageBox
+    from sticky_tasks import history_window as hw_mod
+    from sticky_tasks.i18n import t
+
+    store = TaskStore(tmp_path / "tasks.json")
+    parent = store.add("父项")
+    child = store.add("早先单独删除的子项", parent_id=parent.id)
+    store.delete(child.id)
+    store.delete(parent.id)
+
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.open_history()
+    hw = w._history_win
+    app.processEvents()
+
+    asked = []
+
+    def fake_question(parent, title, text, default=QMessageBox.No):
+        asked.append(text)
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(hw_mod.dialogs, "question", fake_question)
+    try:
+        assert hw.tree.topLevelItemCount() == 2
+        for index in range(hw.tree.topLevelItemCount()):
+            it = hw.tree.topLevelItem(index)
+            if it.data(0, Qt.UserRole) == parent.id:
+                it.setCheckState(0, Qt.Checked)
+
+        assert hw.delete_btn.text() == t("history.delete_n", n=1)
+        hw.delete_selected(confirm=True)
+        app.processEvents()
+
+        assert asked == [t("history.delete_confirm", n=1)]
+        assert store.get(parent.id) is None, "勾选并确认删除的父项应被永久删除"
+        assert store.get(child.id) is not None, "未勾选子项不能被连带永久删除"
+        assert store.get(child.id).deleted is True
+    finally:
+        hw.close()
+        w._can_hide_to_tray = False
+        w.close()
+
+
+def test_window_starts_with_bad_timestamp_types_in_json(app, tmp_path):
+    """时间戳字段为数字等坏类型时跳过坏记录,主窗口照常启动、好记录不丢。"""
+    import json
+
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps([
+        {"id": "ok1", "text": "活跃任务"},
+        {"id": "ok2", "text": "正常完成", "completed": True,
+         "completed_at": "2026-01-01T10:00:00"},
+        {"id": "bad1", "text": "坏完成时间", "completed": True, "completed_at": 123456},
+        {"id": "bad2", "text": "坏删除时间", "deleted": True, "deleted_at": 999},
+        {"id": "bad3", "text": "字符串false", "completed": "false"},
+    ], ensure_ascii=False), encoding="utf-8")
+
+    store = TaskStore(path)
+    assert store.load_warning is None
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+    try:
+        assert set(w._active_items) == {"ok1"}
+        assert [t.id for t in store.completed_tasks()] == ["ok2"]
+        assert w.store.history_tasks() == [store.get("ok2")]
+    finally:
+        w.close()
+
+
+def test_tray_toggle_and_wake_restore_minimized_window(app, tmp_path):
+    """最小化后第一次点托盘图标应是恢复显示而不是隐藏;wake() 也要解除最小化。"""
+    from sticky_tasks.tray import TrayManager
+
+    store = TaskStore(tmp_path / "tasks.json")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+    tray = TrayManager.__new__(TrayManager)
+    tray.window = w
+
+    try:
+        w.showMinimized()
+        app.processEvents()
+        assert w.isVisible() and w.isMinimized()
+
+        tray.toggle()
+        app.processEvents()
+        assert w.isVisible() and not w.isMinimized()
+
+        w.showMinimized()
+        app.processEvents()
+        assert w.isMinimized()
+        w.wake()
+        app.processEvents()
+        assert w.isVisible() and not w.isMinimized()
+
+        # 正常显示状态下点托盘仍是隐藏/显示切换
+        tray.toggle()
+        assert not w.isVisible()
+        tray.toggle()
+        assert w.isVisible()
+    finally:
+        w._can_hide_to_tray = False
+        w.close()

@@ -472,7 +472,9 @@ class HistoryWindow(QWidget):
             )
             if answer != QMessageBox.Yes:
                 return
-        self.store.permanent_delete(ids)
+        # 历史列表每条各占一行:只永久删勾选的行,与按勾选恢复保持一致;
+        # 否则确认框写着 1 条却连带抹掉未勾选(甚至更早单独删除)的子项。
+        self.store.permanent_delete(ids, cascade=False)
         self.refresh()
         self.changed.emit()
 

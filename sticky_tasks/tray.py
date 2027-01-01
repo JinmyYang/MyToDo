@@ -40,7 +40,8 @@ class TrayManager:
             self.toggle()
 
     def toggle(self):
-        if self.window.isVisible():
+        # 最小化窗口的 isVisible() 仍为 True,不能当成"已展开"去隐藏它
+        if self.window.isVisible() and not self.window.isMinimized():
             self.window.hide()
         else:
             self.window.wake()

@@ -1810,7 +1810,9 @@ class MainWindow(QWidget):
         return True
 
     def wake(self):
-        """从托盘或第二个实例唤起窗口。"""
+        """从托盘或第二个实例唤起窗口(最小化时先还原)。"""
+        if self.isMinimized():
+            self.showNormal()
         self.show()
         self.raise_()
         self.activateWindow()
