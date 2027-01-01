@@ -418,6 +418,7 @@ class TaskItem(QWidget):
     delete_requested = Signal(str)
     collapse_toggled = Signal(str)
     subtask_requested = Signal(str)
+    unparent_requested = Signal(str)
     text_selected = Signal(str)
     drag_started = Signal(str, QPoint)
     drag_moved = Signal(str, QPoint)
@@ -1062,6 +1063,9 @@ class TaskItem(QWidget):
             act_collapse = menu.addAction(
                 t("task.expand") if self._collapsed else t("task.collapse")
             )
+        act_unparent = None
+        if self.task.parent_id:
+            act_unparent = menu.addAction(t("task.unparent"))
         menu.addSeparator()
         act_del = menu.addAction(t("task.delete"))
         chosen = menu.exec(event.globalPos())
@@ -1071,6 +1075,8 @@ class TaskItem(QWidget):
             self.copy_text()
         elif act_collapse is not None and chosen is act_collapse:
             self.collapse_toggled.emit(self.task.id)
+        elif act_unparent is not None and chosen is act_unparent:
+            self.unparent_requested.emit(self.task.id)
         elif chosen is act_del:
             self.delete_requested.emit(self.task.id)
         event.accept()

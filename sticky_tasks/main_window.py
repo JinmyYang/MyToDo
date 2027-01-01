@@ -620,6 +620,7 @@ class MainWindow(QWidget):
         self._dragged_task_id = None
         self._task_drag_global_pos = None
         self._task_drag_order_changed = False
+        self._drag_origin_parents = {}
         self._fade_pixmap = None   # 边缘羽化缓存,避免每次重绘都画 14 层矢量图形
         self._fade_key = None
         self._task_drag_scroll_timer = QTimer(self)
@@ -920,6 +921,7 @@ class MainWindow(QWidget):
         item.delete_requested.connect(self.on_delete)
         item.collapse_toggled.connect(self.on_toggle_collapse)
         item.subtask_requested.connect(self.on_add_subtask)
+        item.unparent_requested.connect(self.on_unparent_task)
         item.text_selected.connect(self._on_item_text_selected)
         item.drag_started.connect(self._on_task_drag_started)
         item.drag_moved.connect(self._on_task_drag_moved)
@@ -1094,6 +1096,14 @@ class MainWindow(QWidget):
         item.start_edit()
         self._reveal_item(item)
 
+    def on_unparent_task(self, task_id):
+        """右键「移出分组」:把子项提为顶层任务,放在原分组后面。"""
+        if self._locked:
+            return
+        if self.store.unparent(task_id) is None:
+            return
+        self._sync_tree()
+
     def _reveal_item(self, item):
         """把刚建的行滚进可视区:子项可能落在窗口下方看不见。"""
         def reveal():
@@ -1121,6 +1131,9 @@ class MainWindow(QWidget):
         self._dragged_task_id = task_id
         self._task_drag_global_pos = global_pos
         self._task_drag_order_changed = False
+        self._drag_origin_parents = {
+            t.id: t.parent_id for t in self.store.active_tasks()
+        }
         self._task_drag_scroll_timer.start()
 
     def _on_task_drag_moved(self, task_id, global_pos):
@@ -1146,12 +1159,29 @@ class MainWindow(QWidget):
     def _drag_signature(self):
         return [(item.task.id, item.level) for item in self._ordered_task_items()]
 
-    def _drop_slot(self, items, block, pointer_y):
-        """算出插入位置:(插到哪一行之前, 新层级);anchor 为 None 表示插到末尾。
+    @staticmethod
+    def _after_group_anchor(items, block, parent_id):
+        """返回排在 group parent_id 整组(含隐藏子项)之后的第一个布局行;无则 None。"""
+        rest = [item for item in items if item not in block]
+        last_index = -1
+        for index, item in enumerate(rest):
+            if item.task.id == parent_id or item.task.parent_id == parent_id:
+                last_index = index
+        if last_index < 0:
+            return None
+        if last_index + 1 < len(rest):
+            return rest[last_index + 1]
+        return None
 
-        层级规则:插入点旁边是子项行时归入该组,夹在两个顶层行之间才是顶层。
-        若插入槽位相对其它可见行没动(原地附近晃动),保持当前层级不变——
-        避免唯一子项只被拖动几像素就被当成顶层任务拉出分组。
+    def _drop_slot(self, items, block, pointer_y):
+        """算出插入位置:(插到哪一行之前, 新层级);anchor 为 None 表示插到列表末尾。
+
+        子项拖拽规则:
+        - 子项 level 始终为 1,上下拖动只在本组子项间排序,不会被甩成顶层任务;
+        - 落在某条可见子项附近 -> 归入这条子项所在组并插到对应位置;
+        - 落在另一个主任务标题行上 -> 归入该主任务(含空主任务、折叠主任务)组末尾,
+          所以子项随时拖回任一主任务行就能归组,不会出现"回不去";
+        - 想变成顶层任务走右键「移出分组」(store.unparent)。
         """
         visible = [item for item in items if item not in block and item.isVisible()]
         boundary = len(visible)
@@ -1160,6 +1190,47 @@ class MainWindow(QWidget):
                 boundary = index
                 break
         anchor = visible[boundary] if boundary < len(visible) else None
+        prev = visible[boundary - 1] if boundary > 0 else None
+
+        dragged = block[0]
+        if dragged.level == 1 and dragged.task.parent_id:
+            # 列表首行上方/末行下方的空白区不属于任何任务行:保持当前位置与分组不动
+            in_top_blank = (
+                prev is None
+                and anchor is not None
+                and pointer_y < anchor.geometry().top()
+            )
+            in_bottom_blank = (
+                anchor is None
+                and prev is not None
+                and pointer_y > prev.geometry().bottom()
+            )
+            if in_top_blank or in_bottom_blank:
+                last_block_at = max(items.index(w) for w in block)
+                rest = [item for item in items if item not in block]
+                keep_anchor = next(
+                    (item for item in rest if items.index(item) > last_block_at),
+                    None,
+                )
+                return keep_anchor, 1
+            if anchor is not None and anchor.level == 1:
+                return anchor, 1
+            if prev is not None and prev.level == 1:
+                return anchor, 1
+            # 到这里插入槽两侧都不是可见子项(夹在两个主任务标题之间):
+            # 子项 level 永远为 1,不会变成顶层任务;落在哪个标题行就归哪个组。
+            if prev is not None and pointer_y <= prev.geometry().bottom():
+                return anchor, 1
+            if prev is None and anchor is not None and pointer_y >= anchor.geometry().top():
+                return self._after_group_anchor(items, block, anchor.task.id), 1
+            # 其余缝隙按当前位置承接,不乱跳组
+            last_block_at = max(items.index(w) for w in block)
+            rest = [item for item in items if item not in block]
+            keep_anchor = next(
+                (item for item in rest if items.index(item) > last_block_at),
+                None,
+            )
+            return keep_anchor, 1
 
         last_block_at = max(items.index(widget) for widget in block)
         current_next = next(
@@ -1169,7 +1240,6 @@ class MainWindow(QWidget):
         if anchor is current_next:
             return anchor, block[0].level
 
-        prev = visible[boundary - 1] if boundary > 0 else None
         if prev is None:
             level = 0
         elif prev.level == 1:
@@ -1180,6 +1250,15 @@ class MainWindow(QWidget):
             level = 1
         else:
             level = 0
+            # 放在没有可见子项的主任务(空主任务/折叠主任务)标题行下半部:加入该组
+            if prev is not None and prev.level == 0:
+                on_prev_row = (
+                    pointer_y < anchor.geometry().top()
+                    if anchor is not None
+                    else pointer_y <= prev.geometry().bottom()
+                )
+                if on_prev_row:
+                    level = 1
 
         # 带子项的块只能在顶层移动:落到子项区就插到该组之前(或列表末尾)
         if level > 0 and len(block) > 1:
@@ -1204,17 +1283,15 @@ class MainWindow(QWidget):
         pointer_y = self.list_widget.mapFromGlobal(global_pos).y()
         anchor, level = self._drop_slot(items, block, pointer_y)
 
-        for widget in block:
-            self.list_layout.removeWidget(widget)
-        if anchor is not None:
-            insert_at = self.list_layout.indexOf(anchor)
-        else:
-            insert_at = self.list_layout.indexOf(self._inline_add_btn)
-        if insert_at < 0:
-            insert_at = max(0, self.list_layout.count() - 1)
-        for offset, widget in enumerate(block):
-            self.list_layout.insertWidget(insert_at + offset, widget)
-        self.list_layout.activate()
+        rest = [widget for widget in items if widget not in block]
+        insert_at = rest.index(anchor) if anchor is not None and anchor in rest else len(rest)
+        new_order = rest[:insert_at] + list(block) + rest[insert_at:]
+        if new_order != items:
+            for widget in new_order:
+                self.list_layout.removeWidget(widget)
+            for index, widget in enumerate(new_order):
+                self.list_layout.insertWidget(index, widget)
+            self.list_layout.activate()
         dragged.set_level(level)
         # 标志必须"一旦变过就保持":真实拖动是一小步一小步移动的,最后几步
         # 往往不改变顺序,若每次都覆盖成 False,松手时就会丢掉整次拖动。
@@ -1248,9 +1325,23 @@ class MainWindow(QWidget):
         if self._task_drag_order_changed:
             rows = [(item.task.id, item.level) for item in self._ordered_task_items()]
             self.store.apply_tree_layout(rows)
+            # 拖进折叠父项的新子项要展开父项让人立刻看见(与新建子项一致)
+            expand_changed = False
+            for task in self.store.active_tasks():
+                if (
+                    task.parent_id
+                    and task.parent_id != self._drag_origin_parents.get(task.id)
+                ):
+                    parent = self.store.get(task.parent_id)
+                    if parent is not None and parent.collapsed:
+                        parent.collapsed = False
+                        expand_changed = True
+            if expand_changed:
+                self.store.save()
         self._dragged_task_id = None
         self._task_drag_global_pos = None
         self._task_drag_order_changed = False
+        self._drag_origin_parents = {}
         self._sync_tree()
 
     def on_delete(self, task_id, permanent=False):

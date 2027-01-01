@@ -721,3 +721,42 @@ def test_normalize_breaks_mutual_and_three_node_parent_cycles(tmp_path):
             parent = store.get(task.parent_id)
             assert parent is not None and parent.id != task.id
             assert parent.parent_id is None
+
+
+def test_unparent_promotes_child_to_top_after_group_and_persists(tmp_path):
+    """unparent 把子项提到顶层并紧跟在原分组后面,写盘后重开顺序不变。"""
+    path = tmp_path / "tasks.json"
+    store = TaskStore(path)
+    first = store.add("前任务")
+    parent = store.add("父组")
+    c1 = store.add("子1", parent_id=parent.id)
+    c2 = store.add("子2", parent_id=parent.id)
+    second = store.add("后任务")
+
+    result = store.unparent(c1.id)
+
+    assert result is c1
+    assert c1.parent_id is None and c1.level == 0
+    assert [t.id for t in store.ordered_active()] == [
+        first.id, parent.id, c2.id, c1.id, second.id,
+    ]
+    assert [t.id for t in TaskStore(path).ordered_active()] == [
+        first.id, parent.id, c2.id, c1.id, second.id,
+    ]
+
+
+def test_unparent_ignores_top_level_and_clears_old_parent_stale_collapse(tmp_path):
+    """顶层任务调用 unparent 是空操作;独子移出后旧父项残留的 collapsed 要清掉。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    top = store.add("顶层")
+    assert store.unparent(top.id) is top and top.parent_id is None
+    assert store.unparent("missing") is None
+
+    parent = store.add("父")
+    child = store.add("独子", parent_id=parent.id)
+    # 手动构造残留 collapsed(正常折叠至少有一个活跃子项)
+    parent.collapsed = True
+    store.unparent(child.id)
+    assert parent.collapsed is False
+    assert child.parent_id is None
+    assert [t.id for t in store.ordered_active()] == [top.id, parent.id, child.id]

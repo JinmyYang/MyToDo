@@ -2043,7 +2043,7 @@ def _grip_drag(app, item, drop_global):
 
 
 def test_drag_only_child_small_jiggle_stays_in_group(app, tmp_path):
-    """唯一子项在原行内挪动一小段不应被拉出分组;拖过下一行中心才脱离。"""
+    """唯一子项在原行内挪动或拖到列表外空白都不会被拉出分组、变成顶层任务。"""
     store = TaskStore(tmp_path / "tasks.json")
     group = store.add("分组")
     child = store.add("独生子项", parent_id=group.id)
@@ -2062,11 +2062,11 @@ def test_drag_only_child_small_jiggle_stays_in_group(app, tmp_path):
     assert store.get(child.id).parent_id == group.id
     assert w._active_items[child.id].level == 1
 
-    # 明确拖过下一个顶层行 B 的中线 -> 变成顶层任务
-    it_b = w._active_items[other.id]
-    drop_below_b = it_b.label.mapToGlobal(QPoint(10, int(it_b.label.height() * 0.85)))
-    _grip_drag(app, w._active_items[child.id], drop_below_b)
-    assert store.get(child.id).parent_id is None
+    # 拖到列表最下方的空白区:仍保持子项身份留在原组,不会被提成顶层
+    bottom_blank = w.list_widget.mapToGlobal(QPoint(30, w.list_widget.height() + 60))
+    _grip_drag(app, w._active_items[child.id], bottom_blank)
+    assert store.get(child.id).parent_id == group.id
+    assert w._active_items[child.id].level == 1
 
 
 def test_drag_child_can_be_appended_at_end_of_group(app, tmp_path):
@@ -2918,3 +2918,187 @@ def test_tray_toggle_and_wake_restore_minimized_window(app, tmp_path):
     finally:
         w._can_hide_to_tray = False
         w.close()
+
+
+# ---- 回归:子任务拖拽限定在分组内、可回到空主任务、右键移出分组 ----
+
+def test_child_can_change_group_and_return_to_emptied_parent(app, tmp_path):
+    """子任务拖到别的主任务行上才换组;即使原主任务已无子项,拖回其行上也能归组。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    p1 = store.add("P1")
+    c1 = store.add("C1", parent_id=p1.id)
+    p2 = store.add("P2空主任务")
+    p3 = store.add("P3")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(360, 600)
+    w.show()
+    app.processEvents()
+
+    def drop_on_row(task_id, text, frac=0.5):
+        target = next(
+            it for it in w._ordered_task_items() if it.task.text == text
+        )
+        py = target.geometry().y() + int(target.geometry().height() * frac)
+        _grip_drag(
+            app, w._active_items[task_id],
+            w.list_widget.mapToGlobal(QPoint(30, py)),
+        )
+
+    # 拖到 P2 标题行 -> 明确换组到 P2(原 P1 变成没有子项的普通顶层任务)
+    drop_on_row(c1.id, "P2空主任务", 0.5)
+    assert store.get(c1.id).parent_id == p2.id
+    assert store.get(c1.id).level == 1
+    assert [t.id for t in store.ordered_active()] == [p1.id, p2.id, c1.id, p3.id]
+    assert w._active_items[p2.id]._has_children is True
+    assert w._active_items[p1.id]._has_children is False
+
+    # 再拖回已经没有子项的 P1 行上 -> 回得去
+    drop_on_row(c1.id, "P1", 0.5)
+    assert store.get(c1.id).parent_id == p1.id
+    assert [t.id for t in store.ordered_active()] == [p1.id, c1.id, p2.id, p3.id]
+    assert w._active_items[p1.id]._has_children is True
+
+
+def test_child_drag_onto_collapsed_parent_joins_and_expands_it(app, tmp_path):
+    """子任务拖到折叠主任务行上可归入该组,父项自动展开让拖入的子项立即可见。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    p1 = store.add("P1")
+    c1 = store.add("C1", parent_id=p1.id)
+    p2 = store.add("P2")
+    store.add("C2", parent_id=p2.id)
+    store.toggle_collapse(p2.id)
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(360, 600)
+    w.show()
+    app.processEvents()
+
+    it_p2 = w._active_items[p2.id]
+    py = it_p2.geometry().center().y()
+    _grip_drag(
+        app, w._active_items[c1.id],
+        w.list_widget.mapToGlobal(QPoint(30, py)),
+    )
+
+    assert store.get(c1.id).parent_id == p2.id
+    assert store.get(p2.id).collapsed is False
+    assert w._active_items[c1.id].isVisibleTo(w.list_widget)
+
+
+def test_top_level_drag_onto_empty_parent_bottom_half_joins_it(app, tmp_path):
+    """顶层任务拖到空主任务下半部可归入该组,上半部仍是排在其前面。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    a = store.add("A")
+    b = store.add("空主任务B")
+    c = store.add("C")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(360, 600)
+    w.show()
+    app.processEvents()
+
+    it_b = w._active_items[b.id]
+    # 上半部:仍是顶层并排(放在 B 前面)
+    py_top = it_b.geometry().y() + int(it_b.geometry().height() * 0.25)
+    _grip_drag(
+        app, w._active_items[a.id],
+        w.list_widget.mapToGlobal(QPoint(30, py_top)),
+    )
+    assert store.get(a.id).parent_id is None
+
+    # 下半部:归入 B
+    it_b = w._active_items[b.id]
+    py_bottom = it_b.geometry().y() + int(it_b.geometry().height() * 0.75)
+    _grip_drag(
+        app, w._active_items[a.id],
+        w.list_widget.mapToGlobal(QPoint(30, py_bottom)),
+    )
+    assert store.get(a.id).parent_id == b.id
+    assert [t.id for t in store.ordered_active()] == [b.id, a.id, c.id]
+
+
+def test_unparent_context_menu_promotes_child_only(app, tmp_path, monkeypatch):
+    """子项右键有「移出分组」并提为顶层;顶层菜单没有该项;锁定态不弹菜单不执行。"""
+    from PySide6.QtGui import QContextMenuEvent
+    from sticky_tasks import task_item as ti_mod
+    from sticky_tasks.i18n import t
+
+    menus = []
+
+    class FakeMenu:
+        def __init__(self, parent=None):
+            self.acts = []
+
+        def addAction(self, text, slot=None):
+            handle = object()
+            self.acts.append((text, handle))
+            return handle
+
+        def addSeparator(self):
+            pass
+
+        def exec(self, *args):
+            menus.append(list(self.acts))
+            for text, handle in self.acts:
+                if text == t("task.unparent"):
+                    return handle
+            return None
+
+    monkeypatch.setattr(ti_mod, "QMenu", FakeMenu)
+    store = TaskStore(tmp_path / "tasks.json")
+    parent = store.add("分组")
+    c1 = store.add("子1", parent_id=parent.id)
+    c2 = store.add("子2", parent_id=parent.id)
+    top = store.add("顶层")
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.show()
+    app.processEvents()
+
+    ev = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(5, 5), QPoint(50, 50))
+    w._active_items[top.id].contextMenuEvent(ev)
+    assert t("task.unparent") not in [text for text, _ in menus[-1]]
+
+    w._active_items[c1.id].contextMenuEvent(ev)
+    app.processEvents()
+    assert t("task.unparent") in [text for text, _ in menus[-1]]
+    assert store.get(c1.id).parent_id is None
+    assert w._active_items[c1.id].level == 0
+    assert [it.task.id for it in w._ordered_task_items()] == [
+        parent.id, c2.id, c1.id, top.id,
+    ]
+    # 已持久化
+    assert TaskStore(tmp_path / "tasks.json").get(c1.id).parent_id is None
+
+    # 锁定态:子项也不弹菜单、不改变层级
+    count_before = len(menus)
+    w.set_locked(True)
+    w._active_items[c2.id].contextMenuEvent(ev)
+    assert len(menus) == count_before
+    assert store.get(c2.id).parent_id == parent.id
+
+
+def test_child_drag_stationary_pointer_does_not_oscillate(app, tmp_path):
+    """同一鼠标位置连发多次移动,行顺序与层级必须稳定(不来回抖动)。"""
+    store = TaskStore(tmp_path / "tasks.json")
+    tops = [store.add(f"T{i}") for i in range(3)]
+    for t in tops[:2]:
+        for j in range(2):
+            store.add(f"{t.text}-子{j}", parent_id=t.id)
+    w = MainWindow(store, settings_path=tmp_path / "settings.json")
+    w.resize(360, 600)
+    w.show()
+    app.processEvents()
+
+    children = [t for t in store.active_tasks() if t.parent_id]
+    max_h = w.list_widget.height()
+    for child in children:
+        cid = child.id
+        w._on_task_drag_started(cid, w._active_items[cid].mapToGlobal(QPoint(8, 8)))
+        for py in range(-10, max_h + 40, 9):
+            gpos = w.list_widget.mapToGlobal(QPoint(40, py))
+            sigs = []
+            for _ in range(3):
+                w._on_task_drag_moved(cid, gpos)
+                sigs.append(tuple(w._drag_signature()))
+            assert sigs[1:] == [sigs[1], sigs[1]], f"抖动于 child={cid}, py={py}: {sigs}"
+        w._on_task_drag_finished(cid)
+        app.processEvents()
+        assert store.get(cid).parent_id is not None

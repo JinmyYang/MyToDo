@@ -91,8 +91,10 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests/test_gui_smoke.py -v
   兄弟项留在已完成里各自恢复;`restore_many()` 同样会给选中的子项补上上级;历史窗口永久删除只删勾选项(`permanent_delete(..., cascade=False)`)。
 - **列表渲染**:布局里始终保留全部活跃行(折叠的子项只是 `setVisible(False)`),因此布局索引与树序
   一一对应,`_sync_tree()` 负责顺序/缩进/折叠箭头/显隐,拖拽和缩进都不用做索引换算。
-- **换层级的入口只有两个**:行尾加号(新建子项,`store.add(parent_id=...)`)和拖拽(`apply_tree_layout`)。
-  刻意不做"缩进/取消缩进"命令,免得留下只能单向操作、又找不到回退方式的坑。
+- **换层级的入口**:行尾加号(新建子项,`store.add(parent_id=...)`)和拖拽(`apply_tree_layout`),
+  另有子项右键「移出分组」(`store.unparent()`,提为顶层排在原组后面)。
+  子项拖拽 level 恒为 1(只在本组子项内排序,或拖到其它主任务标题行/子项行上显式换组),不会一拖就越界变成顶层;
+  顶层任务拖到无可见子项的主任务(空/折叠主任务)下半部也可归入该组。刻意不做"缩进/取消缩进"快捷键命令。
 - **完成动作的边界**:空任务被点完成时直接删除,不进已完成栏(避免空任务堆积)。
 - **圆点不抢焦点**:`TaskItem.dot` 设 `Qt.NoFocus`,点完成时不会触发文本框的 `editingFinished`,避免完成与保存逻辑冲突。
 - **半透明 + 圆角**:窗口 `WA_TranslucentBackground` + 容器 `rgba` 背景,文字保持不透明清晰;圆角外区域透明。

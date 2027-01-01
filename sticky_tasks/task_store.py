@@ -324,6 +324,36 @@ class TaskStore:
         self.save()
         return task.collapsed
 
+    def unparent(self, task_id):
+        """把子项提为顶层任务并放在原分组后面(右键「移出分组」用)。"""
+        task = self.get(task_id)
+        if task is None or not self._is_active(task) or not task.parent_id:
+            return task
+        old_parent_id = task.parent_id
+        ordered = [t for t in self.ordered_active() if t.id != task.id]
+        insert_at = len(ordered)
+        for index, item in enumerate(ordered):
+            if item.id == old_parent_id:
+                insert_at = index + 1
+                while (
+                    insert_at < len(ordered)
+                    and ordered[insert_at].parent_id == old_parent_id
+                ):
+                    insert_at += 1
+                break
+        ordered.insert(insert_at, task)
+        task.parent_id = None
+        task.collapsed = False
+        old_parent = self.get(old_parent_id)
+        if old_parent is not None and not self.active_children(old_parent_id):
+            old_parent.collapsed = False
+        reordered = iter(ordered)
+        self.tasks = [
+            next(reordered) if self._is_active(t) else t for t in self.tasks
+        ]
+        self.save()
+        return task
+
     def apply_tree_layout(self, rows):
         """按 [(task_id, level)] 重排任务并重设父子关系。
 
