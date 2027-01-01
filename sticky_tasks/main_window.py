@@ -986,8 +986,17 @@ class MainWindow(QWidget):
             item = self._active_items[task.id]
             item._show_separator = is_last_of_group
             item.update()
+        self.list_widget.updateGeometry()
         self.list_layout.invalidate()
         self.list_layout.activate()
+        # 先让父布局按真实宽度摆好各行,再同步算一遍行高并统一重排:
+        # 避免每行各用 singleShot(0) 延迟改高造成的相邻行重叠 1px 与滚动条延迟刷新。
+        for task in visible_tasks:
+            self._active_items[task.id].fit_height_now()
+        self.list_widget.updateGeometry()
+        self.list_layout.invalidate()
+        self.list_layout.activate()
+        self.scroll.updateGeometry()
         self._update_empty_hint()
 
     def _fade_in(self, item):

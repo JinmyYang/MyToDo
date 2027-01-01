@@ -665,17 +665,10 @@ class TaskItem(QWidget):
             self.label.fontMetrics().lineSpacing() + 4,
         )
         row_h = max(label_h, self.dot.height()) + m.top() + m.bottom()
-        changed = self.minimumHeight() != row_h or self.maximumHeight() != row_h
         self.label.setFixedHeight(label_h)
         self.stack.setFixedHeight(label_h)
         self.setFixedHeight(row_h)
         self.updateGeometry()
-        # 改高度后父布局默认等下一轮 LayoutRequest 事件才重排,单次事件循环内
-        # 相邻行会按旧步距重叠 1px 盖住分割线;这里立即重排消除重叠。
-        if changed and self.parentWidget() is not None and self.parentWidget().layout() is not None:
-            lay = self.parentWidget().layout()
-            lay.invalidate()
-            lay.activate()
 
     def _fit_edit_height(self):
         """编辑框按当前宽度自动换行;首行位置与 label 精确对齐,进出编辑不跳字。
@@ -705,16 +698,8 @@ class TaskItem(QWidget):
         self.stack.setMinimumHeight(new_h)
         self.stack.setMaximumHeight(new_h)
         row_h = max(new_h, self.dot.height()) + m.top() + m.bottom()
-        if self.minimumHeight() != row_h or self.maximumHeight() != row_h:
-            self.setMinimumHeight(row_h)
-            self.setMaximumHeight(row_h)
-            self.updateGeometry()
-            # 改 min/max 会先把自身撑大,父布局标记脏后须 invalidate + activate 立即重排,
-            # 否则相邻行会按旧步距重叠 1px,盖住上一行底部的分割线。
-            if self.parentWidget() is not None and self.parentWidget().layout() is not None:
-                lay = self.parentWidget().layout()
-                lay.invalidate()
-                lay.activate()
+        self.setFixedHeight(row_h)
+        self.updateGeometry()
 
     def _wrapped_line_count(self, text_width):
         """按编辑器实际字体与任意断行规则统计全部视觉行数。"""
@@ -761,6 +746,10 @@ class TaskItem(QWidget):
 
     def _run_scheduled_fit(self):
         self._fit_pending = False
+        self.fit_height_now()
+
+    def fit_height_now(self):
+        """按当前真实行宽立即重算并应用本行行高(展示态与编辑态自适应)。"""
         if self.stack.currentIndex() == self._EDIT_PAGE:
             self._fit_edit_height()
             if self._reset_edit_scroll_pending:
