@@ -4,6 +4,8 @@ __pycache__/
 *.pyo
 *.pyd
 .pytest_cache/
+.pytest-tmp/
+.ruff_cache/
 .sticky_tasks/
 
 # 虚拟环境
@@ -13,6 +15,7 @@ venv/
 # IDE / 系统
 .vscode/
 .idea/
+.qoder/
 .DS_Store
 Thumbs.db
 
@@ -31,6 +34,10 @@ tmp*/
 
 # %APPDATA% 不可写时程序退回到的数据目录(见 app_paths.resolve_data_dir)
 data/
+
+# 本机维护小工具与启动脚本(本地使用,不入库)
+track_downloads.py
+测试MyToDo.bat
 
 # WorkBuddy 项目数据(记忆、技能等)
 .workbuddy/
